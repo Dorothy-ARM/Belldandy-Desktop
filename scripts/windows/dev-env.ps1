@@ -30,7 +30,7 @@ $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_AR = 'ar'
 if (-not $env:HTTP_PROXY) { $env:HTTP_PROXY = 'http://127.0.0.1:7897' }
 if (-not $env:HTTPS_PROXY) { $env:HTTPS_PROXY = 'http://127.0.0.1:7897' }
 
-if ($Command -and $Command.Count -gt 0 -and $Command[0] -eq 'cargo' -and (& gcc '-print-file-name=libgcc_eh.a') -eq 'libgcc_eh.a') {
+if ((& gcc '-print-file-name=libgcc_eh.a') -eq 'libgcc_eh.a') {
     $sysroot = & rustc --print sysroot
     $unwinder = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-gnu\lib\self-contained\libgcc_eh.a'
     if (Test-Path -LiteralPath $unwinder) {
