@@ -1478,7 +1478,6 @@ dependencies = [
 [[package]]
 name = "hoshidicts"
 version = "0.1.0"
-source = "git+https://github.com/Manhhao/hoshidicts-rs.git?branch=main#65b7c77f283eedcd297c2d6bac397b32ce52dd62"
 
 [[package]]
 name = "html5ever"
