@@ -15,6 +15,7 @@
   import { hotkeyConfig, type ClickLookup } from "./hotkeyConfig.svelte";
   import type { PopupPlacement } from "./popupLayout";
   import { schemeUrl } from "./scheme";
+  import { activeProfile } from "./profile.svelte";
   import { chromeTheme } from "./theme.svelte";
   import { ankiQueue } from "./ankiQueue";
 
@@ -110,6 +111,7 @@
       scanModifier,
       scanDelay,
       clickLookup,
+      contentLanguage: activeProfile.id,
       readerHotkeys: [...readerHotkeys],
       entryScrollModifier: hotkeyConfig.entryScrollModifier,
       fonts: fonts.map((font) => ({

@@ -1,5 +1,10 @@
 pub type Fallible<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+// TaskDialogIndirect requires the same Common Controls manifest as the app.
+#[cfg(all(test, windows, target_env = "gnu"))]
+#[link(name = "resource", kind = "static", modifiers = "-bundle")]
+unsafe extern "C" {}
+
 mod aligner;
 mod anki;
 mod backup;
@@ -19,8 +24,10 @@ mod local_audio;
 mod media_controls;
 mod menu_theme;
 mod pcm;
+mod profiles;
 mod sasayaki;
 mod search;
+mod short_sentence;
 mod statistics;
 mod sync;
 mod transcriber;
@@ -166,6 +173,8 @@ pub fn run() {
             discord::discord_presence,
             backup::backup_folder,
             backup::restore_folder,
+            profiles::profile_get_active,
+            profiles::profile_set_active,
             dict::load_collapsed_dictionaries,
             dict::save_collapsed_dictionaries,
             dict::lookup,
@@ -219,6 +228,7 @@ pub fn run() {
         ])
         .setup(|app| {
             use tauri::Manager;
+            app.manage(profiles::Profiles::open(app.path().app_data_dir()?));
             app.manage(hachidori::Hachidori::new(app.handle().clone()));
             #[cfg(windows)]
             media_controls::set_app_id(&app.config().identifier).ok();

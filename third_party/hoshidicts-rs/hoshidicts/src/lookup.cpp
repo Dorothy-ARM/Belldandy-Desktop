@@ -57,6 +57,7 @@ size_t rewritten_chars(std::string_view variant, std::string_view deinflected) {
 
 std::vector<LookupResult> Lookup::lookup(const std::string& lookup_string, int max_results, size_t scan_length,
                                          const LookupOptions& options) const {
+  if (english_) return lookup_english(lookup_string, max_results, scan_length, options);
   std::map<std::pair<std::string, std::string>, LookupResult> result_map;
 
   size_t text_len = utf8::distance(lookup_string.begin(), lookup_string.end());

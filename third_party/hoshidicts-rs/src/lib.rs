@@ -95,6 +95,13 @@ unsafe impl Send for OwnedLookup {}
 pub struct Deinflector(NonNull<ffi::hd_deinflector>);
 
 impl Deinflector {
+    /// Select "ja" or "en" for borrowed and owned lookups.
+    pub fn for_language(language: &str) -> Result<Self, Error> {
+        let language = cstr(language)?;
+        let ptr = unsafe { ffi::hd_deinflector_new_for_language(language.as_ptr()) };
+        NonNull::new(ptr).map(Self).ok_or(Error::Failed)
+    }
+
     pub fn new() -> Self {
         Self(NonNull::new(unsafe { ffi::hd_deinflector_new() }).unwrap())
     }
@@ -357,6 +364,10 @@ pub struct OwnedLookup {
 }
 
 impl OwnedLookup {
+    pub fn new_with_language(query: Query, language: &str) -> Result<Self, Error> {
+        Ok(Self::new(query, Deinflector::for_language(language)?))
+    }
+
     pub fn new(query: Query, deinflector: Deinflector) -> Self {
         let lookup = unsafe { ffi::hd_lookup_new(query.0.as_ptr(), deinflector.0.as_ptr()) };
         Self {

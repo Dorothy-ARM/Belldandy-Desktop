@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::sync::client::{self, GoogleDriveError};
 use crate::sync::gdrive::manager;
 
-const SERVICE: &str = "belldandy-desktop";
+const SERVICE: &str = "moe.dorothy1210.belldandy";
 const SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
 const BUILTIN_CLIENT_ID: &str = match option_env!("BELLDANDY_GOOGLE_CLIENT_ID") {
     Some(id) if !id.is_empty() => id,

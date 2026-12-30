@@ -43,6 +43,7 @@
     SyncTransfer,
   } from "./types";
   import { t } from "./i18n.svelte";
+  import { activeProfile, switchProfile } from "./profile.svelte";
   import BookCover from "./BookCover.svelte";
   import { schemeUrl } from "./scheme";
   import {
@@ -409,6 +410,12 @@
   });
 
   $effect(() => {
+    activeProfile.id;
+    refresh();
+    loadAnki();
+  });
+
+  $effect(() => {
     if (tab === "dictionaries") {
       invoke<{ name: string }[]>("list_fonts").then((fonts) => {
         cssFonts = [...defaultFonts, ...fonts.map((font) => font.name)];
@@ -497,6 +504,7 @@
   const handlebars: { name: string; advanced?: boolean }[] = [
     { name: "{expression}" },
     { name: "{reading}" },
+    { name: "{ipa}" },
     { name: "{furigana}", advanced: true },
     { name: "{furigana-plain}" },
     { name: "{audio}" },
@@ -521,8 +529,10 @@
     { name: "{selected-glossary}" },
     { name: "{selected-glossary-brief}", advanced: true },
     { name: "{selected-glossary-no-dictionary}", advanced: true },
+    { name: "{selected-sense}" },
     { name: "{popup-selection-text}" },
     { name: "{sentence}" },
+    { name: "{short-sentence}" },
     { name: "{cloze-prefix}", advanced: true },
     { name: "{cloze-body}", advanced: true },
     { name: "{cloze-suffix}", advanced: true },
@@ -1030,6 +1040,32 @@
       {:else if tab === "about"}
         <About />
       {:else if tab === "dictionaries"}
+        <div class="card border border-base-300 bg-base-100">
+          <div class="card-body flex-row items-center justify-between gap-3 py-3">
+            <div>
+              <p class="text-sm font-medium">{t("语言 Profile（词典启用与排序独立隔离）", "Language Profile")}</p>
+              <p class="text-xs text-base-content/60">
+                {activeProfile.id === "en"
+                  ? t("当前正在配置 English 词典与查词引擎", "Configuring English dictionaries & lookup")
+                  : t("当前正在配置 日本語 词典与查词引擎", "Configuring Japanese dictionaries & lookup")}
+              </p>
+            </div>
+            <div class="join">
+              <button
+                class="btn join-item btn-sm {activeProfile.id === 'ja' ? 'btn-active' : ''}"
+                onclick={() => switchProfile("ja")}
+              >
+                日本語
+              </button>
+              <button
+                class="btn join-item btn-sm {activeProfile.id === 'en' ? 'btn-active' : ''}"
+                onclick={() => switchProfile("en")}
+              >
+                English
+              </button>
+            </div>
+          </div>
+        </div>
         <div class="card border border-base-300 bg-base-100">
           <div class="card-body gap-4">
             <div class="flex items-center justify-between">
@@ -1858,6 +1894,32 @@
           <p class="select-text text-sm text-error">{bindingError}</p>
         {/if}
       {:else if anki}
+        <div class="card border border-base-300 bg-base-100">
+          <div class="card-body flex-row items-center justify-between gap-3 py-3">
+            <div>
+              <p class="text-sm font-medium">{t("Anki 卡片 Profile（连接地址与本地音频共享）", "Anki Card Profile")}</p>
+              <p class="text-xs text-base-content/60">
+                {activeProfile.id === "en"
+                  ? t("当前：English（支持 Lapis-EN / {ipa} / {selected-sense} / {short-sentence}）", "Active: English (Lapis-EN / {ipa} / {selected-sense} / {short-sentence})")
+                  : t("当前：日本語（支持 Lapis / Kiku / Senren）", "Active: Japanese (Lapis / Kiku / Senren)")}
+              </p>
+            </div>
+            <div class="join">
+              <button
+                class="btn join-item btn-sm {activeProfile.id === 'ja' ? 'btn-active' : ''}"
+                onclick={() => switchProfile("ja")}
+              >
+                日本語
+              </button>
+              <button
+                class="btn join-item btn-sm {activeProfile.id === 'en' ? 'btn-active' : ''}"
+                onclick={() => switchProfile("en")}
+              >
+                English
+              </button>
+            </div>
+          </div>
+        </div>
         <SettingsSection title="Anki">
           <SettingRow label="Enable">
             <input

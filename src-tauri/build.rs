@@ -8,6 +8,11 @@ fn main() {
         build_swift();
     }
     tauri_build::build();
+    // tauri-build 2.7 links its Common Controls v6 manifest only into binaries.
+    // Expose the generated resource to the Windows GNU lib test harness too.
+    if env::var("TARGET").unwrap().ends_with("-windows-gnu") {
+        println!("cargo:rustc-link-search=native={}", env::var("OUT_DIR").unwrap());
+    }
 }
 
 fn build_swift() {

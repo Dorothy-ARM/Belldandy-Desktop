@@ -150,6 +150,7 @@ unsafe extern "C" {
     pub fn hd_import_result_media_count(r: *const hd_import_result) -> u64;
     pub fn hd_import_result_error(r: *const hd_import_result) -> *const c_char;
 
+    pub fn hd_deinflector_new_for_language(language: *const c_char) -> *mut hd_deinflector;
     pub fn hd_deinflector_new() -> *mut hd_deinflector;
     pub fn hd_deinflector_free(d: *mut hd_deinflector);
 

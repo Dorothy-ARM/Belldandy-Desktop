@@ -79,7 +79,22 @@ window.hoshiSelection = {
         return JAPANESE_RANGES.some(([start, end]) => codePoint >= start && codePoint <= end);
     },
     
+    isEnglishMode() {
+        return window.hoshiContentLanguage === 'en';
+    },
+
+    isEnglishWordChar(char) {
+        return !!char && /[A-Za-z0-9\u00C0-\u02AF\u1E00-\u1EFF'’\-]/.test(char);
+    },
+
+    isEnglishScanBoundary(char) {
+        return !char || /[\n\r\t。、！？…‥「」『』（）()【】〈〉《》〔〕｛｝{}［］\[\]：；:;，,."“”„‟«»‹›—–!?/\\|@#$%^&*_+=~`<>]/.test(char);
+    },
+
     isScanBoundary(char) {
+        if (this.isEnglishMode()) {
+            return this.isEnglishScanBoundary(char);
+        }
         return /^[\s\u3000]$/.test(char) ||
         this.scanDelimiters.includes(char) ||
         (window.scanNonJapaneseText === false && !this.isCodePointJapanese(char.codePointAt(0)));
@@ -209,7 +224,86 @@ window.hoshiSelection = {
         return null;
     },
     
+    getEnglishSentence(startNode, startOffset) {
+        const container = this.findParagraph(startNode) || document.body;
+        const walker = this.createWalker(container);
+        let full = '';
+        let hitPos = 0;
+        let found = false;
+        let n;
+        while ((n = walker.nextNode())) {
+            const val = n.textContent || '';
+            if (n === startNode) {
+                hitPos = full.length + startOffset;
+                found = true;
+            }
+            full += val;
+        }
+        if (!found) {
+            return { sentence: '', clozeOffset: 0 };
+        }
+        // Normalize soft source line wraps to single spaces while preserving hitPos.
+        let norm = '';
+        let normHit = 0;
+        let prevSpace = false;
+        for (let i = 0; i < full.length; i++) {
+            if (i === hitPos) normHit = norm.length;
+            const ch = full[i];
+            if (ch === '\r' || ch === '\n' || ch === '\t' || ch === ' ') {
+                if (!prevSpace && norm.length > 0) {
+                    norm += ' ';
+                    prevSpace = true;
+                }
+            } else {
+                norm += ch;
+                prevSpace = false;
+            }
+        }
+        if (hitPos >= full.length) normHit = norm.length;
+        const abbrevRe = /\b(?:Mr|Mrs|Ms|Mx|Dr|Prof|Rev|Capt|Lt|Gen|St|e\.g|i\.e|a\.m|p\.m|U\.S|U\.K)$/i;
+        const isSentenceEnd = (idx) => {
+            const ch = norm[idx];
+            if (ch !== '.' && ch !== '!' && ch !== '?') return false;
+            if (ch === '.' && abbrevRe.test(norm.slice(Math.max(0, idx - 12), idx))) return false;
+            // Skip ellipses middle dots
+            if (ch === '.' && norm[idx + 1] === '.') return false;
+            let afterIdx = idx + 1;
+            while (afterIdx < norm.length && /["”’'\)\]]/.test(norm[afterIdx])) afterIdx++;
+            if (afterIdx < norm.length && !/\s/.test(norm[afterIdx])) return false;
+            // Keep quoted dialogue tags attached ("Wait!" he said.)
+            const nextWord = norm.slice(afterIdx).trimStart();
+            if (/^[a-z]/.test(nextWord)) return false;
+            return true;
+        };
+        let sentStart = 0;
+        for (let i = normHit - 1; i >= 0; i--) {
+            if (isSentenceEnd(i)) {
+                let s = i + 1;
+                while (s < norm.length && /["”’'\)\]\s]/.test(norm[s])) s++;
+                sentStart = s;
+                break;
+            }
+        }
+        let sentEnd = norm.length;
+        for (let i = normHit; i < norm.length; i++) {
+            if (isSentenceEnd(i)) {
+                let e = i + 1;
+                while (e < norm.length && /["”’'\)\]]/.test(norm[e])) e++;
+                sentEnd = e;
+                break;
+            }
+        }
+        const rawSlice = norm.slice(sentStart, sentEnd);
+        const leadTrim = rawSlice.length - rawSlice.trimStart().length;
+        const sentence = rawSlice.trim();
+        const clozeOffset = Math.max(0, normHit - sentStart - leadTrim);
+        return { sentence, clozeOffset };
+    },
+
     getSentence(startNode, startOffset) {
+        if (this.isEnglishMode()) {
+            return this.getEnglishSentence(startNode, startOffset);
+        }
         const container = this.findParagraph(startNode) || document.body;
         const walker = this.createWalker(container);
         
@@ -339,10 +433,28 @@ window.hoshiSelection = {
             return 'furigana';
         }
         
-        const hit = this.getCharacterAtPoint(x, y);
+        const rawHit = this.getCharacterAtPoint(x, y);
         
-        if (!hit) {
+        if (!rawHit) {
             return null;
+        }
+
+        let hit = rawHit;
+        if (this.isEnglishMode()) {
+            // Rewind to the start of the English word (supporting contractions & hyphenated words).
+            let node = rawHit.node;
+            let offset = rawHit.offset;
+            const txt = node.textContent || '';
+            if (/\s/.test(txt[offset] || '')) {
+                return null;
+            }
+            while (offset > 0 && this.isEnglishWordChar(txt[offset - 1])) {
+                offset--;
+            }
+            while (offset < txt.length && /^['’\-]$/.test(txt[offset])) {
+                offset++;
+            }
+            hit = { node, offset };
         }
 
         if (this.selection &&

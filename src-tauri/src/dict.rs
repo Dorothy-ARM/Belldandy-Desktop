@@ -5,13 +5,14 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use base64::Engine as _;
-use hoshidicts::{Deinflector, LookupFrequencyOrder, LookupOptions, OwnedLookup, Query};
+use hoshidicts::{LookupFrequencyOrder, LookupOptions, OwnedLookup, Query};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::http::{Request, Response, header::CONTENT_TYPE};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::hachidori::Hachidori;
+use crate::profiles::{self, Profile, Profiles, active};
 use crate::library::{read_json, write_json};
 
 const DICTIONARIES_DIR: &str = "Dictionaries";
@@ -116,15 +117,18 @@ pub(crate) fn load_engine(app: &AppHandle) {
     });
 }
 
-fn load_config(app: &AppHandle) -> DictConfig {
-    let root = dictionaries_dir(app);
-    let mut config = read_json(&root.join("config.json")).unwrap_or_default();
-    append_unconfigured(&root, &mut config);
+fn load_config(app: &AppHandle, profile: Profile) -> DictConfig {
+    read_config(&app.state::<Profiles>().root, profile)
+}
+
+fn read_config(root: &Path, profile: Profile) -> DictConfig {
+    let mut config = read_json(&profile.dict_config(root)).unwrap_or_default();
+    append_unconfigured(&root.join(DICTIONARIES_DIR), &mut config, profile == Profile::Ja);
     update_orders(&mut config);
     config
 }
 
-fn append_unconfigured(root: &Path, config: &mut DictConfig) {
+fn append_unconfigured(root: &Path, config: &mut DictConfig, enabled: bool) {
     for kind in DictionaryType::all() {
         let stored: Vec<String> = fs::read_dir(root.join(kind.directory()))
             .into_iter()
@@ -149,7 +153,7 @@ fn append_unconfigured(root: &Path, config: &mut DictConfig) {
             }
             entries.push(DictConfigEntry {
                 file_name,
-                is_enabled: true,
+                is_enabled: enabled,
                 order,
                 category: DictionaryCategory::None,
             });
@@ -158,29 +162,23 @@ fn append_unconfigured(root: &Path, config: &mut DictConfig) {
     }
 }
 
-fn config_modified(app: &AppHandle) -> Option<SystemTime> {
-    fs::metadata(dictionaries_dir(app).join("config.json"))
-        .and_then(|metadata| metadata.modified())
-        .ok()
+fn save_config(app: &AppHandle, profile: Profile, config: &DictConfig) -> Result<(), String> {
+    profiles::save(&profile.dict_config(&app.state::<Profiles>().root), config)
 }
 
-fn save_config(app: &AppHandle, config: &DictConfig) -> Result<(), String> {
-    let root = dictionaries_dir(app);
-    fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-    write_json(&root.join("config.json"), config)
-}
-
-fn collapsed_file(hachidori: &Hachidori) -> &'static str {
-    if hachidori.use_hachidori() {
+fn collapsed_path(app: &AppHandle, hachidori: &Hachidori) -> PathBuf {
+    let profiles = app.state::<Profiles>();
+    let profile = profiles.current();
+    profile.dict_dir(&profiles.root).join(if profile == Profile::Ja && hachidori.use_hachidori() {
         HACHIDORI_COLLAPSED_FILE
     } else {
         COLLAPSED_FILE
-    }
+    })
 }
 
 #[tauri::command]
 pub fn load_collapsed_dictionaries(app: AppHandle, hachidori: State<Hachidori>) -> Vec<String> {
-    read_json::<Vec<String>>(&dictionaries_dir(&app).join(collapsed_file(&hachidori)))
+    read_json::<Vec<String>>(&collapsed_path(&app, &hachidori))
         .unwrap_or_default()
 }
 
@@ -196,12 +194,7 @@ pub fn save_collapsed_dictionaries(
             collapsed.push(title);
         }
     }
-    let root = dictionaries_dir(&app);
-    if fs::create_dir_all(&root).is_err() {
-        return;
-    }
-    let path = root.join(collapsed_file(&hachidori));
-    write_json(&path, &collapsed).ok();
+    profiles::save(&collapsed_path(&app, &hachidori), &collapsed).ok();
 }
 
 fn update_orders(config: &mut DictConfig) {
@@ -269,13 +262,14 @@ fn copy_directory(source: &Path, destination: &Path) -> Result<(), String> {
 }
 
 struct Engine {
+    profile: Profile,
     lookup: OwnedLookup,
     styles: HashMap<String, String>,
     config_modified: Option<SystemTime>,
 }
 
 impl Engine {
-    fn build(app: &AppHandle, config: &DictConfig, config_modified: Option<SystemTime>) -> Self {
+    fn build(app: &AppHandle, profile: Profile, config: &DictConfig, config_modified: Option<SystemTime>) -> Self {
         let mut query = Query::new();
         for kind in DictionaryType::all() {
             for entry in entries_for(config, kind) {
@@ -311,7 +305,8 @@ impl Engine {
             })
             .unwrap_or_default();
         Self {
-            lookup: OwnedLookup::new(query, Deinflector::new()),
+            profile,
+            lookup: OwnedLookup::new_with_language(query, profile.id()).expect("supported language"),
             styles,
             config_modified,
         }
@@ -330,15 +325,18 @@ impl LookupState {
 
     fn with_engine<T>(&self, app: &AppHandle, use_engine: impl FnOnce(&Engine) -> T) -> T {
         let mut guard = self.0.lock().unwrap();
-        let config_modified = config_modified(app);
+        let profiles = app.state::<Profiles>();
+        let profile = profiles.current();
+        let config_modified = fs::metadata(profile.dict_config(&profiles.root))
+            .and_then(|metadata| metadata.modified()).ok();
         if guard
             .as_ref()
-            .is_some_and(|engine| engine.config_modified != config_modified)
+            .is_some_and(|engine| engine.profile != profile || engine.config_modified != config_modified)
         {
             *guard = None;
         }
         use_engine(
-            guard.get_or_insert_with(|| Engine::build(app, &load_config(app), config_modified)),
+            guard.get_or_insert_with(|| Engine::build(app, profile, &load_config(app, profile), config_modified)),
         )
     }
 }
@@ -634,7 +632,7 @@ pub fn lookup(
     frequency_sort_dictionary: String,
 ) -> LookupResponse {
     let hachidori: State<Hachidori> = app.state();
-    if hachidori.use_hachidori() {
+    if active(&app) == Profile::Ja && hachidori.use_hachidori() {
         return lookup_hachidori(
             &hachidori,
             &text,
@@ -722,7 +720,7 @@ pub fn lookup_kanji(
     hachidori: State<Hachidori>,
     character: String,
 ) -> Option<KanjiResponse> {
-    if hachidori.use_hachidori() {
+    if active(&app) == Profile::Ja && hachidori.use_hachidori() {
         let request =
             json!({ "target": "hoshidicts-offscreen", "type": "hd_kanji", "character": character });
         return hachidori
@@ -754,9 +752,9 @@ fn hachidori_categories(app: &AppHandle) -> HashMap<String, DictionaryCategory> 
     read_json(&dictionaries_dir(app).join(HACHIDORI_CATEGORIES_FILE)).unwrap_or_default()
 }
 
-pub(crate) fn term_dict_categories(app: &AppHandle) -> Vec<(String, DictionaryCategory)> {
+pub(crate) fn term_dict_categories(app: &AppHandle, profile: Profile) -> Vec<(String, DictionaryCategory)> {
     let hachidori = app.state::<Hachidori>();
-    if hachidori.use_hachidori() {
+    if profile == Profile::Ja && hachidori.use_hachidori() {
         let categories = hachidori_categories(app);
         let Some(state) = hachidori.dictionaries() else {
             return Vec::new();
@@ -773,7 +771,7 @@ pub(crate) fn term_dict_categories(app: &AppHandle) -> Vec<(String, DictionaryCa
             })
             .collect();
     }
-    let config = load_config(app);
+    let config = load_config(app, profile);
     entries_for(&config, DictionaryType::Term)
         .iter()
         .map(|entry| {
@@ -801,7 +799,7 @@ fn hachidori_media(hachidori: &Hachidori, dictionary: &str, path: &str) -> Optio
 
 pub(crate) fn media_file(app: &AppHandle, dictionary: &str, path: &str) -> Vec<u8> {
     let hachidori: State<Hachidori> = app.state();
-    if hachidori.use_hachidori() {
+    if active(&app) == Profile::Ja && hachidori.use_hachidori() {
         return hachidori_media(&hachidori, dictionary, path).unwrap_or_default();
     }
 
@@ -813,6 +811,19 @@ pub(crate) fn media_file(app: &AppHandle, dictionary: &str, path: &str) -> Vec<u
             .media_file(dictionary, path)
             .map(<[u8]>::to_vec)
             .unwrap_or_default()
+    })
+}
+
+// Older popups send the headword and reading but omit the pitch metadata.
+pub(crate) fn transcriptions(app: &AppHandle, profile: Profile, expression: &str, reading: &str) -> Vec<String> {
+    app.state::<LookupState>().with_engine(app, |engine| {
+        if engine.profile != profile || expression.is_empty() {return vec![];}
+        let Ok(results) = engine.lookup.query().run(expression) else {return vec![];};
+        results.terms().iter()
+            .filter(|term|term.expression()==expression && (reading.is_empty() || term.reading()==reading))
+            .flat_map(|term|term.pitches())
+            .flat_map(|group|group.transcriptions())
+            .map(str::to_owned).collect()
     })
 }
 
@@ -930,6 +941,7 @@ pub fn import_dictionaries(
     }
     let mut summary = ImportSummary::default();
 
+    let profile = active(&app);
     for path in paths {
         let file_name = Path::new(&path)
             .file_name()
@@ -948,7 +960,10 @@ pub fn import_dictionaries(
         let title = result.title.clone();
         let imported_dir = temporary.join(&title);
         let _engine = state.lock_for_update();
-        let mut config = load_config(&app);
+        let mut config = load_config(&app, profile);
+        // A newly imported English dictionary must not become enabled by
+        // Japanese legacy auto-discovery. Preserve any existing preferences.
+        let mut japanese = (profile == Profile::En).then(|| load_config(&app, Profile::Ja));
         let previous = remove_entries_for_title(&app, &mut config, &title);
         let folder = previous
             .first()
@@ -983,8 +998,20 @@ pub fn import_dictionaries(
                 old.map(|(_, entry)| entry),
             );
         }
+        if let Some(ja) = japanese.as_mut() {
+            for &kind in &kinds {
+                let entries = entries_for_mut(ja,kind);
+                if !entries.iter().any(|e|e.file_name == folder) {
+                    entries.push(DictConfigEntry {file_name:folder.to_string(), is_enabled:false, order:next_order(entries),category:DictionaryCategory::None});
+                }
+            }
+            if let Err(error) = save_config(&app, Profile::Ja, ja) {
+                summary.failed.push(format!("{file_name}: {error}"));
+                continue;
+            }
+        }
         update_orders(&mut config);
-        if let Err(error) = save_config(&app, &config) {
+        if let Err(error) = save_config(&app, profile, &config) {
             summary.failed.push(format!("{file_name}: {error}"));
             continue;
         }
@@ -1028,8 +1055,8 @@ fn updatable_dictionaries(app: &AppHandle, config: &DictConfig) -> Vec<Updatable
     dictionaries
 }
 
-fn rename_collapsed_dictionary(app: &AppHandle, old: &str, new: &str) {
-    let path = dictionaries_dir(app).join(COLLAPSED_FILE);
+fn rename_collapsed_dictionary(app: &AppHandle, profile: Profile, old: &str, new: &str) {
+    let path = profile.dict_dir(&app.state::<Profiles>().root).join(COLLAPSED_FILE);
     let Some(mut titles) = read_json::<Vec<String>>(&path) else {
         return;
     };
@@ -1040,8 +1067,8 @@ fn rename_collapsed_dictionary(app: &AppHandle, old: &str, new: &str) {
     write_json(&path, &titles).ok();
 }
 
-fn remove_collapsed_dictionary(app: &AppHandle, title: &str) {
-    let path = dictionaries_dir(app).join(COLLAPSED_FILE);
+fn remove_collapsed_dictionary(app: &AppHandle, profile: Profile, title: &str) {
+    let path = profile.dict_dir(&app.state::<Profiles>().root).join(COLLAPSED_FILE);
     let Some(mut titles) = read_json::<Vec<String>>(&path) else {
         return;
     };
@@ -1144,7 +1171,7 @@ pub async fn update_dictionaries(
     state: State<'_, LookupState>,
     low_ram: bool,
 ) -> Result<UpdateSummary, String> {
-    let dictionaries = updatable_dictionaries(&app, &load_config(&app));
+    let dictionaries = updatable_dictionaries(&app, &load_config(&app,active(&app)));
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(600))
         .build()
@@ -1205,7 +1232,7 @@ pub async fn update_dictionaries(
         let new = result.title.clone();
         let imported_dir = output.join(&new);
         let _engine = state.lock_for_update();
-        let mut config = load_config(&app);
+        let configs = [Profile::Ja, Profile::En].map(|profile| (profile, load_config(&app,profile)));
         let installed = install_updated_dictionary(&app, &imported_dir, &dictionary.folders, &new);
         fs::remove_dir_all(&output).ok();
         if let Err(error) = installed {
@@ -1216,14 +1243,18 @@ pub async fn update_dictionaries(
         }
 
         if new != dictionary.title {
-            rename_dictionary_entries(&mut config, &dictionary.folders, &new);
-            if let Err(error) = save_config(&app, &config) {
+            let renamed = configs.into_iter().try_for_each(|(profile,mut config)| {
+                rename_dictionary_entries(&mut config, &dictionary.folders, &new);
+                save_config(&app, profile, &config)?;
+                rename_collapsed_dictionary(&app,profile,&dictionary.title,&new);
+                Ok::<_,String>(())
+            });
+            if let Err(error) = renamed {
                 summary
                     .failed
                     .push(format!("{}: {error}", dictionary.title));
                 continue;
             }
-            rename_collapsed_dictionary(&app, &dictionary.title, &new);
             crate::anki::update_handlebar(&app, &dictionary.title, &new);
             summary
                 .renamed
@@ -1257,7 +1288,7 @@ pub struct DictionaryLists {
 
 #[tauri::command(async)]
 pub fn list_dictionaries(app: AppHandle) -> DictionaryLists {
-    let config = load_config(&app);
+    let config = load_config(&app,active(&app));
     let list = |kind: DictionaryType| {
         entries_for(&config, kind)
             .iter()
@@ -1310,6 +1341,7 @@ pub fn list_hachidori_dictionaries(
     app: AppHandle,
     hachidori: State<Hachidori>,
 ) -> Option<DictionaryLists> {
+    if active(&app) == Profile::En { return None; }
     let state = hachidori.dictionaries()?;
     let categories = hachidori_categories(&app);
 
@@ -1347,8 +1379,10 @@ pub fn reorder_dictionaries(
     state: State<LookupState>,
     kind: DictionaryType,
     file_names: Vec<String>,
-) {
-    let mut config = load_config(&app);
+) -> Result<(), String> {
+    let _guard = state.lock_for_update();
+    let profile = active(&app);
+    let mut config = load_config(&app,profile);
     let entries = entries_for_mut(&mut config, kind);
     for (index, name) in file_names.iter().enumerate() {
         if let Some(entry) = entries.iter_mut().find(|entry| &entry.file_name == name) {
@@ -1356,8 +1390,8 @@ pub fn reorder_dictionaries(
         }
     }
     update_orders(&mut config);
-    save_config(&app, &config).unwrap();
-    invalidate(&state);
+    save_config(&app,profile,&config)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1367,7 +1401,10 @@ pub fn set_dictionary_category(
     title: String,
     category: DictionaryCategory,
 ) -> Result<(), String> {
-    if app.state::<Hachidori>().use_hachidori() {
+    let state = app.state::<LookupState>();
+    let _guard = state.lock_for_update();
+    let profile = active(&app);
+    if profile == Profile::Ja && app.state::<Hachidori>().use_hachidori() {
         let mut categories = hachidori_categories(&app);
         if category == DictionaryCategory::None {
             categories.remove(&title);
@@ -1378,7 +1415,7 @@ pub fn set_dictionary_category(
         fs::create_dir_all(&root).map_err(|error| error.to_string())?;
         return write_json(&root.join(HACHIDORI_CATEGORIES_FILE), &categories);
     }
-    let mut config = load_config(&app);
+    let mut config = load_config(&app, profile);
     if let Some(entry) = config
         .term_dictionaries
         .iter_mut()
@@ -1386,7 +1423,7 @@ pub fn set_dictionary_category(
     {
         entry.category = category;
     }
-    save_config(&app, &config)
+    save_config(&app, profile, &config)
 }
 
 #[tauri::command]
@@ -1396,16 +1433,18 @@ pub fn set_dictionary_enabled(
     kind: DictionaryType,
     file_name: String,
     enabled: bool,
-) {
-    let mut config = load_config(&app);
+) -> Result<(), String> {
+    let _guard = state.lock_for_update();
+    let profile = active(&app);
+    let mut config = load_config(&app,profile);
     if let Some(entry) = entries_for_mut(&mut config, kind)
         .iter_mut()
         .find(|entry| entry.file_name == file_name)
     {
         entry.is_enabled = enabled;
     }
-    save_config(&app, &config).unwrap();
-    invalidate(&state);
+    save_config(&app,profile,&config)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1416,24 +1455,55 @@ pub fn delete_dictionary(
     file_name: String,
 ) {
     let _engine = state.lock_for_update();
-    let mut config = load_config(&app);
-    if matches!(kind, DictionaryType::Term)
-        && let Some(entry) = entries_for(&config, kind)
-            .iter()
-            .find(|entry| entry.file_name == file_name)
-    {
-        remove_collapsed_dictionary(&app, &title_for_entry(&app, kind, entry));
+    if Path::new(&file_name).file_name().and_then(|s|s.to_str()) != Some(file_name.as_str()) {
+        return;
     }
-    entries_for_mut(&mut config, kind).retain(|entry| entry.file_name != file_name);
-    update_orders(&mut config);
-    save_config(&app, &config).unwrap();
-    for candidate_kind in DictionaryType::all() {
-        if !entries_for(&config, candidate_kind)
-            .iter()
-            .any(|entry| entry.file_name == file_name)
-        {
-            let path = dictionary_path(&app, candidate_kind, &file_name);
-            fs::remove_dir_all(path).ok();
+    // The files are shared, so remove stale references in both profiles.
+    for profile in [Profile::Ja, Profile::En] {
+        let mut config = load_config(&app, profile);
+        if matches!(kind, DictionaryType::Term)
+            && let Some(entry) = entries_for(&config, kind).iter().find(|e| e.file_name == file_name) {
+            remove_collapsed_dictionary(&app,profile,&title_for_entry(&app,kind,entry));
+        }
+        entries_for_mut(&mut config,kind).retain(|entry|entry.file_name != file_name);
+        update_orders(&mut config);
+        if save_config(&app,profile,&config).is_err() {return;}
+    }
+    let path = dictionary_path(&app,kind,&file_name);
+    if path.join("index.json").is_file() {fs::remove_dir_all(path).ok();}
+}
+
+#[test]
+fn profiles_share_files_but_isolate_settings() {
+    let root=profiles::TestRoot::new();
+    for title in ["A","B"] {
+        profiles::save(&root.0.join("Dictionaries/Term").join(title).join("index.json"),&json!({"title":title})).unwrap();
+    }
+    profiles::save(&Profile::Ja.dict_config(&root.0),&json!({"termDictionaries":[
+        {"fileName":"A","category":"monolingual"},{"fileName":"B","order":1}
+    ]})).unwrap();
+    let mut en=read_config(&root.0,Profile::En);
+    assert_eq!(en.term_dictionaries.len(),2);
+    assert!(en.term_dictionaries.iter().all(|e|!e.is_enabled));
+    for entry in &mut en.term_dictionaries {
+        if entry.file_name=="B" {
+            entry.category=DictionaryCategory::Bilingual;
+            entry.is_enabled=true;
+            entry.order=-1;
         }
     }
+    profiles::save(&Profile::En.dict_config(&root.0),&en).unwrap();
+    for (profile,title) in [(Profile::Ja,"A"),(Profile::En,"B")] {
+        profiles::save(&profile.dict_dir(&root.0).join(COLLAPSED_FILE),&[title]).unwrap();
+    }
+    let en=read_config(&root.0,Profile::En);
+    let ja=read_config(&root.0,Profile::Ja);
+    assert_eq!(ja.term_dictionaries[0].file_name,"A");
+    assert!(ja.term_dictionaries[0].category==DictionaryCategory::Monolingual);
+    assert!(ja.term_dictionaries.iter().all(|e|e.is_enabled));
+    assert_eq!(en.term_dictionaries[0].file_name,"B");
+    assert!(en.term_dictionaries[0].category==DictionaryCategory::Bilingual);
+    assert!(en.term_dictionaries[0].is_enabled && !en.term_dictionaries[1].is_enabled);
+    assert_eq!(read_json::<Vec<String>>(&root.0.join("Dictionaries/collapsed.json")).unwrap(),["A"]);
+    assert_eq!(read_json::<Vec<String>>(&root.0.join("Profiles/en/collapsed.json")).unwrap(),["B"]);
 }

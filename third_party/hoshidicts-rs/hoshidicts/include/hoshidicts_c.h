@@ -34,6 +34,8 @@ const char* hd_import_result_error(const hd_import_result* r);
 typedef struct hd_deinflector hd_deinflector;
 
 hd_deinflector* hd_deinflector_new(void);
+// Accepts "ja" or "en". Unsupported languages return NULL.
+hd_deinflector* hd_deinflector_new_for_language(const char* language);
 void hd_deinflector_free(hd_deinflector* d);
 
 // query

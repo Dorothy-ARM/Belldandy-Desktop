@@ -76,9 +76,40 @@ pub fn source_list(app: &AppHandle, url: &str) -> Vec<u8> {
 }
 
 fn lookup(app: &AppHandle, url: &str) -> Option<Vec<u8>> {
+    lookup_in(&open_db(app)?, url)
+}
+
+fn lookup_in(conn: &Connection, url: &str) -> Option<Vec<u8>> {
     let term = query_param(url, "term").unwrap_or_default();
     let reading = katakana_to_hiragana(&query_param(url, "reading").unwrap_or_default());
 
+    let clean = term.trim_matches(|c:char| c.is_whitespace() || c.is_ascii_punctuation()
+        || "“”‘’…。，！？、：；「」『』（）【】—–".contains(c));
+    let has_case = clean.chars().any(|c| c.is_lowercase() || c.is_uppercase());
+    let latin = has_case && clean.chars().all(|c| !c.is_alphabetic() || matches!(c, 'A'..='Z'|'a'..='z'|'\u{00c0}'..='\u{024f}'|'\u{1e00}'..='\u{1eff}'));
+    let mut sources = if latin {vec![]} else {japanese_sources(conn,&term,&reading)?};
+    if sources.is_empty() && !clean.is_empty() && (has_case || term != clean) {
+        let straight = clean.replace(['’','‘'], "'");
+        let lower = straight.to_lowercase();
+        let sql = format!(
+            "SELECT source, display, file, expression, reading, 0 AS rank FROM entries
+             WHERE (LOWER(expression) IN (LOWER(?1), LOWER(?2), LOWER(?3), ?4)) AND {AUDIO_FILE_FILTER}
+             ORDER BY CASE WHEN expression = ?1 THEN 0 WHEN expression = ?2 THEN 1 ELSE 2 END,
+                CASE LOWER(source)
+                    WHEN 'en_us' THEN 0 WHEN 'en_uk' THEN 1
+                    WHEN 'cambridge' THEN 2 WHEN 'oxford' THEN 3 WHEN 'ldoce' THEN 4
+                    WHEN 'collins' THEN 5 WHEN 'mw' THEN 6 WHEN 'wiktionary' THEN 7
+                    WHEN 'forvo' THEN 8 ELSE 999 END, source, display, file"
+        );
+        sources = query_sources(conn,&sql,vec![&term,clean,&straight,&lower],latin)?;
+    }
+    if sources.is_empty() && latin && !reading.is_empty() && reading != term {
+        sources = japanese_sources(conn,&term,&reading)?;
+    }
+    serde_json::to_vec(&json!({"type":"audioSourceList","audioSources":sources})).ok()
+}
+
+fn japanese_sources(conn:&Connection, term:&str, reading:&str) -> Option<Vec<serde_json::Value>> {
     let sort_order = format!(
         "CASE source {}ELSE 999 END",
         DEFAULT_SOURCES
@@ -95,7 +126,7 @@ fn lookup(app: &AppHandle, url: &str) -> Option<Vec<u8>> {
             WHERE expression = ? AND {AUDIO_FILE_FILTER}
             ORDER BY {sort_order}, reading;"
         );
-        params = vec![term.as_str()];
+        params = vec![term];
     } else {
         sql = format!(
             "SELECT source, display, file, expression, reading, CASE
@@ -107,17 +138,48 @@ fn lookup(app: &AppHandle, url: &str) -> Option<Vec<u8>> {
             ORDER BY rank, {sort_order}, reading IS NULL, reading;"
         );
         params = vec![
-            term.as_str(),
-            reading.as_str(),
-            reading.as_str(),
-            term.as_str(),
-            reading.as_str(),
+            term,
+            reading,
+            reading,
+            term,
+            reading,
         ];
     }
     params.extend(DEFAULT_SOURCES);
 
-    let conn = open_db(app)?;
-    let mut stmt = conn.prepare(&sql).ok()?;
+    query_sources(conn,&sql,params,false)
+}
+
+fn english_name(source:&str,display:&str) -> String {
+    let key = source.to_ascii_lowercase().replace('-',"_");
+    let (base,accent) = if let Some(base)=key.strip_suffix("_us") {(base,"美音")}
+        else if let Some(base)=key.strip_suffix("_uk").or_else(||key.strip_suffix("_gb")) {(base,"英音")}
+        else {(key.as_str(),"")};
+    let name = match base {
+        "en" if !accent.is_empty() => "",
+        "cambridge" => "Cambridge",
+        "oxford" => "Oxford",
+        "ldoce" => "Longman (LDOCE)",
+        "collins" => "Collins",
+        "mw" => "Merriam-Webster",
+        "wiktionary" => "Wiktionary",
+        "forvo" => "Forvo",
+        _ => return format!("{source} {display}").trim().to_owned(),
+    };
+    let label = match display.to_ascii_lowercase().as_str() {
+        "us"|"en_us"|"en-us"|"american" => "美音",
+        "uk"|"gb"|"en_uk"|"en-uk"|"en-gb"|"british" => "英音",
+        _ => display,
+    };
+    let mut parts=vec![];
+    for part in [name,accent,label] {
+        if !part.is_empty() && !parts.contains(&part) {parts.push(part);}
+    }
+    parts.join(" ")
+}
+
+fn query_sources(conn:&Connection,sql:&str,params:Vec<&str>,english:bool)->Option<Vec<serde_json::Value>> {
+    let mut stmt = conn.prepare(sql).ok()?;
     let mut rows = stmt.query(rusqlite::params_from_iter(params.iter())).ok()?;
     let mut sources = Vec::new();
     while let Some(row) = rows.next().ok()? {
@@ -128,7 +190,7 @@ fn lookup(app: &AppHandle, url: &str) -> Option<Vec<u8>> {
         let row_reading = row.get::<_, Option<String>>(4).ok()?.unwrap_or_default();
         let rank: i32 = row.get(5).ok()?;
 
-        let name = match source.as_str() {
+        let name = if english {english_name(&source,&display)} else {match source.as_str() {
             "nhk16" => format!("NHK16 {display}"),
             "daijisen" => format!("Daijisen {display}"),
             "shinmeikai8" => format!("SMK8 {display}"),
@@ -140,7 +202,7 @@ fn lookup(app: &AppHandle, url: &str) -> Option<Vec<u8>> {
             "forvo_ext" => "Forvo Ext".to_string(),
             "forvo_ext2" => "Forvo Ext2".to_string(),
             _ => format!("{source} {display}"),
-        };
+        }};
         let matched = match rank {
             1 => format!(" ({expression})"),
             2 => format!(" ({row_reading})"),
@@ -154,11 +216,7 @@ fn lookup(app: &AppHandle, url: &str) -> Option<Vec<u8>> {
         );
         sources.push(json!({ "name": format!("{}{matched}", name.trim()), "url": audio_url }));
     }
-    let response = json!({
-        "type": "audioSourceList",
-        "audioSources": sources
-    });
-    Some(serde_json::to_vec(&response).unwrap())
+    Some(sources)
 }
 
 pub fn audio_format(bytes: &[u8]) -> (&'static str, &'static str) {
@@ -172,11 +230,68 @@ pub fn audio_format(bytes: &[u8]) -> (&'static str, &'static str) {
 }
 
 pub fn audio_bytes(app: &AppHandle, source: &str, file: &str) -> Option<Vec<u8>> {
-    let conn = open_db(app)?;
+    read_audio(&open_db(app)?,source,file)
+}
+
+fn read_audio(conn:&Connection,source:&str,file:&str) -> Option<Vec<u8>> {
     conn.query_row(
         "SELECT data FROM android WHERE source = ? AND file = ?;",
         rusqlite::params![source, file],
         |row| row.get::<_, Vec<u8>>(0),
     )
     .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    fn database() -> Connection {
+        let conn=Connection::open_in_memory().unwrap();
+        conn.execute_batch("
+            CREATE TABLE entries(source TEXT,display TEXT,file TEXT,expression TEXT,reading TEXT);
+            CREATE TABLE android(source TEXT,file TEXT,data BLOB);
+            INSERT INTO entries VALUES
+            ('nhk16','1','1.mp3','花','はな'),
+            ('jpod',NULL,'2.ogg','花','はな'),
+            ('daijisen','2','3.opus','鼻','はな'),
+            ('nhk16','4','4.mp3','花','か'),
+            ('oxford','UK','a.mp3','hello',NULL),
+            ('cambridge','US','a b.opus','hello',NULL),
+            ('en_us',NULL,'c.ogg','Hello',NULL),
+            ('MySource',NULL,'d.mp3','HELLO',NULL),
+            ('mw',NULL,'e.txt','hello',NULL),
+            ('forvo',NULL,'f.mp3','can''t',NULL);
+            INSERT INTO android VALUES ('cambridge','a b.opus',X'4f676753');
+        ").unwrap();
+        conn
+    }
+
+    fn sources(conn:&Connection,url:&str)->Vec<Value>{
+        let response:Value=serde_json::from_slice(&lookup_in(conn,url).unwrap()).unwrap();
+        response["audioSources"].as_array().unwrap().clone()
+    }
+
+    #[test]
+    fn japanese_rank_and_kana_are_preserved(){
+        let conn=database();
+        let rows=sources(&conn,"local-audio://?term=花&reading=ハナ");
+        let names:Vec<_>=rows.iter().map(|v|v["name"].as_str().unwrap()).collect();
+        assert_eq!(names,["NHK16 1","JPod101","Daijisen 2 (鼻)","NHK16 4 (か)"]);
+        assert_eq!(sources(&conn,"local-audio://?term=花").len(),3);
+    }
+
+    #[test]
+    fn english_case_punctuation_order_and_media(){
+        let conn=database();
+        let rows=sources(&conn,"local-audio://?term=%20“hELLo!”%20&reading=hELLo");
+        let names:Vec<_>=rows.iter().map(|v|v["name"].as_str().unwrap()).collect();
+        assert_eq!(names,["美音","Cambridge 美音","Oxford 英音","MySource"]);
+        let (source,file)=file_params(rows[1]["url"].as_str().unwrap()).unwrap();
+        assert_eq!(read_audio(&conn,&source,&file).unwrap(),b"OggS");
+        assert_eq!(sources(&conn,"local-audio://?term=hello")[0]["name"],"Cambridge 美音");
+        assert_eq!(sources(&conn,"local-audio://?term=CAN’T")[0]["name"],"Forvo");
+        assert!(sources(&conn,"local-audio://?term=!!!").is_empty());
+    }
 }

@@ -871,6 +871,10 @@ async function mineEntry(expression, reading, frequencies, pitches, rules, match
     }
     
     const audio = audioUrls[idx] || '';
+    const selectedSense = window.belldandySelectedSenses?.[idx] || '';
+    const effectiveSelectionText = (popupSelectionText && popupSelectionText.trim())
+        ? popupSelectionText
+        : selectedSense;
     
     return await webkit.messageHandlers.mineEntry.postMessage({
         expression,
@@ -885,7 +889,8 @@ async function mineEntry(expression, reading, frequencies, pitches, rules, match
         pitchPositions,
         pitchCategories,
         pitchAccentGraphs,
-        popupSelectionText,
+        popupSelectionText: effectiveSelectionText,
+        selectedSense,
         audio,
         slotIndex: String(slotIndex),
         selectedDictionary: selectedDictionaries[idx]?.name || '',
@@ -1824,7 +1829,145 @@ function createGlossarySection(dictName, contents, isFirst, entryIdx) {
     }
     
     details.appendChild(dictWrapper);
+    if (window.hoshiContentLanguage === 'en') {
+        enhanceEnglishSensePicker(details, summary, dictWrapper, dictName, entryIdx);
+    }
     return details;
+}
+
+function collectEnglishSenseNodes(dictWrapper) {
+    const candidates = [];
+    const seen = new Set();
+    const pushIfValid = (node) => {
+        if (!node || seen.has(node)) return;
+        const text = (node.textContent || '').replace(/\s+/g, ' ').trim();
+        if (text.length < 3) return;
+        seen.add(node);
+        candidates.push(node);
+    };
+    const glossaryLists = dictWrapper.querySelectorAll('[data-sc-content="glossary"] > li, .glossary-content > ol > li, .glossary-content > ul > li');
+    if (glossaryLists.length > 0) {
+        glossaryLists.forEach(pushIfValid);
+    }
+    if (candidates.length === 0) {
+        dictWrapper.querySelectorAll(':scope > ol > li').forEach(pushIfValid);
+    }
+    if (candidates.length === 0) {
+        dictWrapper.querySelectorAll('.glossary-content').forEach(pushIfValid);
+    }
+    return candidates;
+}
+
+function serializeSelectedSenseHtml(senseNode, dictName) {
+    const clone = senseNode.cloneNode(true);
+    clone.querySelectorAll('.bd-sense-pick').forEach((b) => b.remove());
+    clone.classList.remove('bd-sense-item', 'bd-sense-selected', 'bd-sense-flash');
+    const styleText = window.dictionaryStyles?.[dictName] ?? '';
+    const styleTag = styleText
+        ? `<style>:where(div)[data-dictionary="${dictName.replace(/"/g, '\\"')}"] { ${styleText} }</style>`
+        : '';
+    return `<div class="yomitan-glossary"><div data-dictionary="${dictName.replace(/"/g, '&quot;')}">${styleTag}${clone.innerHTML}</div></div>`;
+}
+
+function openSenseDirectoryOverlay(dictName, details, senseNodes) {
+    document.getElementById('bd-sense-dir-overlay')?.remove();
+    const overlay = el('div', { id: 'bd-sense-dir-overlay' });
+    const header = el('div', { className: 'bd-sense-dir-header' });
+    const input = el('input', { type: 'search', placeholder: `${dictName} · 筛选义项 (${senseNodes.length})…` });
+    const closeBtn = el('button', { type: 'button', className: 'bd-sense-dir-close', textContent: '✕' });
+    closeBtn.addEventListener('click', () => overlay.remove());
+    header.append(input, closeBtn);
+
+    const list = el('div', { className: 'bd-sense-dir-list' });
+    const items = senseNodes.map((node, index) => {
+        const clone = node.cloneNode(true);
+        clone.querySelectorAll('.bd-sense-pick').forEach((b) => b.remove());
+        const preview = (clone.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+        return { index, node, preview, lower: preview.toLowerCase() };
+    });
+
+    const renderList = (q) => {
+        list.innerHTML = '';
+        const needle = q.trim().toLowerCase();
+        for (const item of items) {
+            if (needle && !item.lower.includes(needle) && String(item.index + 1) !== needle) continue;
+            const row = el('button', { type: 'button', className: 'bd-sense-dir-row' });
+            row.append(
+                el('span', { className: 'bd-sense-dir-num', textContent: `${item.index + 1}.` }),
+                el('span', { textContent: item.preview }),
+            );
+            row.addEventListener('click', () => {
+                overlay.remove();
+                details.open = true;
+                item.node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                item.node.classList.add('bd-sense-flash');
+                setTimeout(() => item.node.classList.remove('bd-sense-flash'), 900);
+            });
+            list.appendChild(row);
+        }
+    };
+    input.addEventListener('input', () => renderList(input.value));
+    input.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+            e.stopPropagation();
+            overlay.remove();
+        }
+    });
+    renderList('');
+    overlay.append(header, list);
+    document.body.appendChild(overlay);
+    input.focus();
+}
+
+function enhanceEnglishSensePicker(details, summary, dictWrapper, dictName, entryIdx) {
+    const senses = collectEnglishSenseNodes(dictWrapper);
+    if (senses.length === 0) return;
+    window.belldandySelectedSenses = window.belldandySelectedSenses || {};
+
+    senses.forEach((senseNode, i) => {
+        senseNode.classList.add('bd-sense-item');
+        const btn = el('button', {
+            type: 'button',
+            className: 'bd-sense-pick',
+            textContent: String(i + 1),
+            title: '点击选中此条释义写入 Anki SelectionText',
+        });
+        btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+        btn.addEventListener('mouseup', (e) => e.stopPropagation());
+        btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const entryRoot = details.closest('.entry');
+            const alreadySelected = senseNode.classList.contains('bd-sense-selected');
+            entryRoot?.querySelectorAll('.bd-sense-item.bd-sense-selected').forEach((n) =>
+                n.classList.remove('bd-sense-selected'),
+            );
+            if (alreadySelected) {
+                delete window.belldandySelectedSenses[entryIdx];
+            } else {
+                senseNode.classList.add('bd-sense-selected');
+                window.belldandySelectedSenses[entryIdx] = serializeSelectedSenseHtml(senseNode, dictName);
+            }
+        });
+        senseNode.insertBefore(btn, senseNode.firstChild);
+    });
+
+    if (senses.length >= 6) {
+        const dirBtn = el('button', {
+            type: 'button',
+            className: 'bd-sense-dir-btn',
+            textContent: `≡ ${senses.length}`,
+            title: '打开义项速跳目录',
+        });
+        dirBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+        dirBtn.addEventListener('pointerup', (e) => e.stopPropagation());
+        dirBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            openSenseDirectoryOverlay(dictName, details, senses);
+        });
+        summary.appendChild(dirBtn);
+    }
 }
 
 const backStack = [];
@@ -1849,6 +1992,8 @@ function redirect(count, scrollTop = 0, entries) {
     audioUrls = {};
     audioLists = {};
     selectedDictionaries = {};
+    window.belldandySelectedSenses = {};
+    document.getElementById('bd-sense-dir-overlay')?.remove();
     document.getElementById('entries-container').innerHTML = '';
     reportButtonRects();
     window.renderPopup();
@@ -1915,6 +2060,8 @@ function redirectKanji(data) {
     audioUrls = {};
     audioLists = {};
     selectedDictionaries = {};
+    window.belldandySelectedSenses = {};
+    document.getElementById('bd-sense-dir-overlay')?.remove();
     const container = document.getElementById('entries-container');
     container.innerHTML = '';
     const entry = buildKanjiEntry(data);
@@ -1949,6 +2096,8 @@ function restore(s) {
     audioUrls = {};
     audioLists = {};
     selectedDictionaries = {};
+    window.belldandySelectedSenses = {};
+    document.getElementById('bd-sense-dir-overlay')?.remove();
     requestAnimationFrame(reportButtonRects);
     requestAnimationFrame(() => {
         container.scrollTop = s.scrollTop;

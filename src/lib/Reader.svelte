@@ -56,6 +56,7 @@
   import { SasayakiPlayer } from "./sasayakiPlayer.svelte";
   import MatchDialog from "./MatchDialog.svelte";
   import { dictConfig, frequencySortDictionary } from "./dictConfig.svelte";
+  import { activeProfile } from "./profile.svelte";
   import { hotkeyConfig, keyboardHotkey, readerHotkeys } from "./hotkeyConfig.svelte";
   import { statsConfig } from "./statsConfig.svelte";
   import { syncConfig } from "./syncConfig.svelte";
@@ -94,6 +95,7 @@
     bookInfo,
     bookmark,
     completed,
+    bookLanguage = null,
     skipSyncOnOpen,
     onClose,
   }: {
@@ -107,12 +109,20 @@
     bookInfo: BookInfo;
     bookmark: Bookmark | null;
     completed: boolean;
+    bookLanguage?: string | null;
     skipSyncOnOpen: boolean;
     onClose: () => void;
   } = $props();
 
   const syncKey = $derived(folder.normalize("NFC"));
-  const vertical = $derived(readerConfig.verticalWriting);
+  const contentLanguage = $derived(
+    bookLanguage?.toLowerCase().startsWith("en")
+      ? "en"
+      : bookLanguage?.toLowerCase().startsWith("ja")
+        ? "ja"
+        : activeProfile.id,
+  );
+  const vertical = $derived(contentLanguage === "en" ? false : readerConfig.verticalWriting);
   const continuous = $derived(readerConfig.continuousMode);
   const readerBg = $derived(readerBackground());
   const readerText = $derived(readerTextColor());
@@ -281,7 +291,7 @@
       `${id}/${href}?${layoutQuery(spread)}${continuous ? "" : imageQuery(index)}` +
         `&dw=${hotkeyConfig.disableReaderWheel ? 1 : 0}` +
         `&ta=${readerConfig.textAnimation ? 1 : 0}&ts=${readerConfig.textSpeed}&ca=${readerConfig.clickToAdvance ? 1 : 0}` +
-        `&sl=${dictConfig.scanLength}&snj=${dictConfig.scanNonJapaneseText ? 1 : 0}` +
+        `&sl=${dictConfig.scanLength}&snj=${contentLanguage === "en" || dictConfig.scanNonJapaneseText ? 1 : 0}&lang=${contentLanguage}` +
         `&mod=${encodeURIComponent(hotkeyConfig.scanModifier)}&cl=${hotkeyConfig.clickLookup}` +
         `&sdl=${hotkeyConfig.scanDelay}&cz=${hotkeyConfig.pageClickZone}` +
         `&tc=${readerText ? readerText.slice(1) : ""}` +

@@ -60,6 +60,7 @@ const char* hd_import_result_error(const hd_import_result* r) { return r->result
 // deinflector
 struct hd_deinflector {
   Deinflector deinflector;
+  bool english = false;
 };
 
 hd_deinflector* hd_deinflector_new(void) {
@@ -68,6 +69,15 @@ hd_deinflector* hd_deinflector_new(void) {
   } catch (...) {
     return nullptr;
   }
+}
+
+hd_deinflector* hd_deinflector_new_for_language(const char* language) {
+  if (!language) return nullptr;
+  const std::string_view id(language);
+  if (id != "ja" && id != "en") return nullptr;
+  auto* d = hd_deinflector_new();
+  if (d) d->english = id == "en";
+  return d;
 }
 
 void hd_deinflector_free(hd_deinflector* d) { delete d; }
@@ -383,7 +393,7 @@ struct hd_lookup_results {
 
 hd_lookup* hd_lookup_new(hd_query* q, hd_deinflector* d) {
   try {
-    return new hd_lookup{Lookup(q->query, d->deinflector)};
+    return new hd_lookup{Lookup(q->query, d->deinflector, d->english)};
   } catch (...) {
     return nullptr;
   }

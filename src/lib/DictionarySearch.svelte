@@ -4,6 +4,8 @@
   import Popup from "./Popup.svelte";
   import PageHeader from "./PageHeader.svelte";
   import { dictConfig, frequencySortDictionary, saveDictConfig } from "./dictConfig.svelte";
+  import { t } from "./i18n.svelte";
+  import { activeProfile, switchProfile } from "./profile.svelte";
   import { hotkeyConfig, keyboardHotkey, readerHotkeys } from "./hotkeyConfig.svelte";
   import { convertToKana, convertToKanaIME } from "./kana";
   import { readerConfig } from "./readerConfig.svelte";
@@ -229,23 +231,45 @@
     return () => window.removeEventListener("keydown", onKey);
   });
 
+  $effect(() => {
+    activeProfile.id;
+    if (query.trim()) {
+      runLookup();
+    }
+  });
+
   invoke<FontInfo[]>("list_fonts").then((fonts) => (importedFonts = fonts));
 </script>
 
 <div class="flex h-full flex-col bg-base-100">
-  <PageHeader title="Dictionary">
+  <PageHeader title={t("词典", "Dictionary")}>
+    <div class="join shrink-0">
+      <button
+        class="btn join-item btn-sm px-2.5 {activeProfile.id === 'ja' ? 'btn-active' : ''}"
+        onclick={() => switchProfile("ja")}
+      >
+        日本語
+      </button>
+      <button
+        class="btn join-item btn-sm px-2.5 {activeProfile.id === 'en' ? 'btn-active' : ''}"
+        onclick={() => switchProfile("en")}
+      >
+        English
+      </button>
+    </div>
     <label class="input input-sm min-w-0 flex-1">
       <Search class="size-4 text-base-content/50" />
       <input
         type="search"
-        lang="ja"
+        lang={activeProfile.id}
+        placeholder={activeProfile.id === "en" ? t("输入英文单词或词组…", "Look up English word or phrase…") : t("输入日语词汇…", "Look up Japanese word…")}
         autocomplete="off"
         autocapitalize="off"
         spellcheck="false"
         value={query}
         oninput={(e) => {
           const input = e.currentTarget;
-          if (dictConfig.convertRomajiToKana && e instanceof InputEvent && !e.isComposing) {
+          if (activeProfile.id === "ja" && dictConfig.convertRomajiToKana && e instanceof InputEvent && !e.isComposing) {
             const { kanaString, newSelectionStart } = convertToKanaIME(input.value, input.selectionStart!);
             input.value = kanaString;
             input.setSelectionRange(newSelectionStart, newSelectionStart);
@@ -253,7 +277,7 @@
           query = input.value;
         }}
         onfocus={() => {
-          if (dictConfig.autoSwitchJapaneseIME) invoke("set_japanese_ime", { enable: true });
+          if (activeProfile.id === "ja" && dictConfig.autoSwitchJapaneseIME) invoke("set_japanese_ime", { enable: true });
         }}
         onblur={() => {
           if (dictConfig.autoSwitchJapaneseIME) invoke("set_japanese_ime", { enable: false });
@@ -261,7 +285,7 @@
         onkeydown={(e) => {
           if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
           e.preventDefault();
-          if (dictConfig.convertRomajiToKana) query = convertToKana(query);
+          if (activeProfile.id === "ja" && dictConfig.convertRomajiToKana) query = convertToKana(query);
           e.currentTarget.blur();
           runLookup();
         }}
@@ -269,7 +293,7 @@
     </label>
     <button
       class="btn btn-sm btn-square {dictConfig.clipboardMonitor ? 'btn-neutral btn-active' : 'btn-ghost'}"
-      title="Clipboard Monitor"
+      title={t("剪贴板监听", "Clipboard Monitor")}
       onclick={() => {
         dictConfig.clipboardMonitor = !dictConfig.clipboardMonitor;
         saveDictConfig();

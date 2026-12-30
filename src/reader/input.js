@@ -42,7 +42,8 @@ window.hoshiInput = (function () {
     let selectionDismissed = false;
     let pressedSelection = null;
 
-    window.scanNonJapaneseText = params.get('snj') !== '0';
+    window.hoshiContentLanguage = params.get('lang') || 'ja';
+    window.scanNonJapaneseText = window.hoshiContentLanguage === 'en' ? true : params.get('snj') !== '0';
 
     function post(message) {
         parent.postMessage(message, '*');

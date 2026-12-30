@@ -6,6 +6,7 @@
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { FolderCog } from "@lucide/svelte";
   import { t } from "./lib/i18n.svelte";
+  import { initProfile, profileForBookLanguage, switchProfile } from "./lib/profile.svelte";
   import { chromeOverride, chromeTheme } from "./lib/theme.svelte";
   import Bookshelf from "./lib/Bookshelf.svelte";
   import DictionarySearch from "./lib/DictionarySearch.svelte";
@@ -58,6 +59,7 @@
     bookInfo: BookInfo;
     bookmark: Bookmark | null;
     completed: boolean;
+    bookLanguage?: string | null;
     skipSyncOnOpen: boolean;
   };
 
@@ -167,11 +169,15 @@
   }
 
   async function openBook(id: string, skipSyncOnOpen = false) {
+    const book = books.find((b) => b.id === id)!;
+    const autoProfile = profileForBookLanguage(book.bookLanguage);
+    if (autoProfile) {
+      await switchProfile(autoProfile);
+    }
     const fullscreen = readerConfig.openInFullscreen ? enterFullscreen() : null;
     const document = await invoke<BookDocument>("open_book", { id });
     const bookInfo = await invoke<BookInfo>("load_book_info", { id });
     const bookmark = await invoke<Bookmark | null>("load_bookmark", { id });
-    const book = books.find((b) => b.id === id)!;
     const savedHighlights = await invoke<BookHighlight[]>("load_highlights", { id });
     await fullscreen;
     current = {
@@ -185,6 +191,7 @@
       bookInfo,
       bookmark,
       completed: isCompleted(book),
+      bookLanguage: book.bookLanguage ?? null,
       skipSyncOnOpen,
     };
   }
@@ -292,6 +299,7 @@
     return () => clearInterval(timer);
   });
 
+  initProfile();
   loadSeries();
   Promise.all([refresh(), loadShelves()]).then(() => migrateShelfOrders(books));
   configureSync().then(() => invoke("gdrive_sync_start"));

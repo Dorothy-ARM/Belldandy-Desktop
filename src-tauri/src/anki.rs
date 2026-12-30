@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::Path;
+use std::sync::Mutex;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -16,6 +17,7 @@ use crate::hachidori::Hachidori;
 use crate::library;
 use crate::local_audio;
 use crate::sasayaki;
+use crate::profiles::{self, Profile, Profiles, active};
 
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
@@ -94,6 +96,8 @@ pub struct AudioSource {
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AnkiConfig {
+    #[serde(skip)]
+    profile: Profile,
     pub disabled: bool,
     pub url: Option<String>,
     pub api_key: Option<String>,
@@ -122,7 +126,7 @@ pub struct AnkiConfig {
 
 impl AnkiConfig {
     fn formats(&self, app: &AppHandle) -> &[AnkiCardFormat] {
-        if app.state::<Hachidori>().use_hachidori() {
+        if self.profile == Profile::Ja && app.state::<Hachidori>().use_hachidori() {
             &self.hachidori_card_formats
         } else {
             &self.card_formats
@@ -134,42 +138,88 @@ fn default_audio_volume() -> f64 {
     1.0
 }
 
-fn config_path(app: &AppHandle) -> PathBuf {
-    let dir = app.path().app_data_dir().unwrap();
-    fs::create_dir_all(&dir).unwrap();
-    dir.join("anki_config.json")
-}
+// Keep a single copy of connection settings (including the secret) in the
+// legacy file. English writes patch only these keys, preserving Japanese cards
+// and even unknown fields from backups.
+const SHARED: [&str;7] = ["url","apiKey","localAudioPath","enableLocalAudio","audioSources","audioEnableAutoplay","audioVolume"];
+static CONFIG_IO: Mutex<()> = Mutex::new(());
 
-pub fn load_config(app: &AppHandle) -> AnkiConfig {
-    let mut config: AnkiConfig =
-        library::read_json(&config_path(app)).unwrap_or_else(|| AnkiConfig {
-            url: Some("http://127.0.0.1:8765".to_string()),
-            audio_volume: default_audio_volume(),
-            ..AnkiConfig::default()
-        });
+fn read_settings(root: &Path, profile: Profile) -> AnkiConfig {
+    let _guard = CONFIG_IO.lock().unwrap();
+    let global = library::read_json::<Value>(&Profile::Ja.anki_config(root))
+        .unwrap_or_else(|| json!({"url":"http://127.0.0.1:8765"}));
+    let value = if profile == Profile::Ja {
+        global
+    } else {
+        let mut local = library::read_json::<Map<String,Value>>(&profile.anki_config(root)).unwrap_or_default();
+        for key in SHARED {
+            if let Some(value) = global.get(key) {
+                local.insert(key.into(),value.clone());
+            } else {
+                local.remove(key);
+            }
+        }
+        Value::Object(local)
+    };
+    let mut config: AnkiConfig = serde_json::from_value(value).unwrap_or_else(|_| AnkiConfig {
+        url: Some("http://127.0.0.1:8765".into()), audio_volume:1.0, ..Default::default()
+    });
+    config.profile = profile;
     if config.allow_dupes {
         config.duplicate_behavior = DuplicateBehavior::Add;
     }
     config
 }
 
-fn save_config(app: &AppHandle, config: &AnkiConfig) {
-    let _ = fs::write(config_path(app), serde_json::to_vec_pretty(config).unwrap());
+pub fn load_config(app: &AppHandle) -> AnkiConfig {
+    let store = app.state::<Profiles>();
+    read_settings(&store.root, store.current())
+}
+
+fn write_settings(root: &Path, config: &AnkiConfig) -> Result<(),String> {
+    let _guard = CONFIG_IO.lock().unwrap();
+    let global_path = Profile::Ja.anki_config(root);
+    if config.profile == Profile::Ja {
+        return profiles::save(&global_path, config);
+    }
+    let mut global = match fs::read(&global_path) {
+        Ok(bytes) => serde_json::from_slice::<Map<String, Value>>(&bytes).map_err(|e|e.to_string())?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut local = serde_json::to_value(config).map_err(|e|e.to_string())?;
+    for key in SHARED {
+        if let Some(value) = local.as_object_mut().unwrap().remove(key) {
+            global.insert(key.into(),value);
+        }
+    }
+    profiles::save(&config.profile.anki_config(root),&local)?;
+    profiles::save(&global_path,&global)
+}
+
+fn save_config(app: &AppHandle, config: &AnkiConfig) -> Result<(),String> {
+    write_settings(&app.state::<Profiles>().root, config)
 }
 
 pub(crate) fn update_handlebar(app: &AppHandle, old: &str, new: &str) {
-    let mut config = load_config(app);
-    for card_format in &mut config.card_formats {
-        for mapping in card_format.field_mappings.values_mut() {
-            for suffix in ["", "-brief", "-no-dictionary"] {
-                *mapping = mapping.replace(
-                    &format!("{{single-glossary-{old}{suffix}}}"),
-                    &format!("{{single-glossary-{new}{suffix}}}"),
-                );
+    let store = app.state::<Profiles>();
+    for profile in [Profile::Ja,Profile::En] {
+        if !profile.anki_config(&store.root).exists() {continue;}
+        let mut config = read_settings(&store.root, profile);
+        let mut changed = false;
+        for card_format in &mut config.card_formats {
+            for mapping in card_format.field_mappings.values_mut() {
+                for suffix in ["", "-brief", "-no-dictionary"] {
+                    let from = format!("{{single-glossary-{old}{suffix}}}");
+                    if mapping.contains(&from) {
+                        *mapping = mapping.replace(&from, &format!("{{single-glossary-{new}{suffix}}}"));
+                        changed = true;
+                    }
+                }
             }
         }
+        if changed { let _ = save_config(app, &config); }
     }
-    save_config(app, &config);
 }
 
 fn note_type<'a>(config: &'a AnkiConfig, format: &AnkiCardFormat) -> Option<&'a NoteType> {
@@ -277,8 +327,18 @@ fn duplicate_options(config: &AnkiConfig, deck: &str) -> Value {
 }
 
 #[derive(Deserialize)]
+struct MiningPitch {
+    #[serde(default)]
+    transcriptions: Vec<String>,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MiningContext {
+    #[serde(default)]
+    pitches: Option<Vec<MiningPitch>>,
+    #[serde(default)]
+    selected_sense: Option<String>,
     #[serde(default)]
     pub sentence: String,
     #[serde(default)]
@@ -374,7 +434,7 @@ fn cue_cloze_parts(
     }
 }
 
-fn utf16_to_byte(s: &str, utf16_offset: usize) -> Option<usize> {
+pub(crate) fn utf16_to_byte(s: &str, utf16_offset: usize) -> Option<usize> {
     let mut units = 0;
     for (byte_idx, ch) in s.char_indices() {
         if units == utf16_offset {
@@ -391,10 +451,11 @@ fn utf16_to_byte(s: &str, utf16_offset: usize) -> Option<usize> {
 
 fn first_glossary(
     app: &AppHandle,
+    profile: Profile,
     category: Option<dict::DictionaryCategory>,
     single_glossaries: &HashMap<String, String>,
 ) -> String {
-    for (title, dict_category) in dict::term_dict_categories(app) {
+    for (title, dict_category) in dict::term_dict_categories(app,profile) {
         if dict_category == dict::DictionaryCategory::Exclude {
             continue;
         }
@@ -406,6 +467,30 @@ fn first_glossary(
         }
     }
     String::new()
+}
+
+fn ipa(context: &MiningContext, content: &HashMap<String,String>, lookup: impl FnOnce() -> Vec<String>) -> String {
+    let serialized = content.get("pitches").and_then(|v|serde_json::from_str::<Vec<MiningPitch>>(v).ok());
+    let groups = context.pitches.as_ref().or(serialized.as_ref());
+    let transcriptions = match groups {
+        Some(groups) => groups.iter().flat_map(|p|p.transcriptions.iter().cloned()).collect(),
+        None => lookup(),
+    };
+    let mut unique = Vec::new();
+    for text in &transcriptions {
+        let text = text.trim();
+        if !text.is_empty() && !unique.contains(&text) {unique.push(text);}
+    }
+    if unique.is_empty() {
+        content.get("reading").cloned().unwrap_or_default()
+    } else {
+        unique.join(", ")
+    }
+}
+
+fn selected_sense(context: &MiningContext, content: &HashMap<String,String>, first: impl FnOnce() -> String) -> String {
+    [context.selected_sense.as_ref(),content.get("selectedSense"),content.get("popupSelectionText")]
+        .into_iter().flatten().find(|s|!s.trim().is_empty()).cloned().unwrap_or_else(first)
 }
 
 fn handlebar_to_value(
@@ -468,7 +553,7 @@ fn handlebar_to_value(
     };
 
     let definition =
-        |category: dict::DictionaryCategory| first_glossary(app, Some(category), single_glossaries);
+        |category: dict::DictionaryCategory| first_glossary(app,config.profile, Some(category), single_glossaries);
     let definition_fallback = |primary: dict::DictionaryCategory,
                                secondary: dict::DictionaryCategory| {
         let glossary = definition(primary);
@@ -483,17 +568,20 @@ fn handlebar_to_value(
     match handlebar {
         "{expression}" => get("expression"),
         "{reading}" => get("reading"),
+        "{ipa}" => ipa(context, content, || dict::transcriptions(app,config.profile,&get("expression"),&get("reading"))),
+        "{short-sentence}" => crate::short_sentence::extract(&context.sentence,&get("matched"),context.cloze_offset),
+        "{selected-sense}" => selected_sense(context,content,||first_glossary(app,config.profile,None,single_glossaries)),
         "{furigana}" => get("furigana"),
         "{furigana-plain}" => get("furiganaPlain"),
         "{glossary}" => get("glossary"),
         "{glossary-brief}" => strip_glossary_headers(&get("glossary")),
         "{glossary-no-dictionary}" => strip_dictionary_name(&get("glossary")),
-        "{glossary-first}" => first_glossary(app, None, single_glossaries),
+        "{glossary-first}" => first_glossary(app,config.profile, None, single_glossaries),
         "{glossary-first-brief}" => {
-            strip_glossary_headers(&first_glossary(app, None, single_glossaries))
+            strip_glossary_headers(&first_glossary(app,config.profile, None, single_glossaries))
         }
         "{glossary-first-no-dictionary}" => {
-            strip_dictionary_name(&first_glossary(app, None, single_glossaries))
+            strip_dictionary_name(&first_glossary(app,config.profile, None, single_glossaries))
         }
         "{monolingual-definition}" => definition(Monolingual),
         "{monolingual-definition-brief}" => strip_glossary_headers(&definition(Monolingual)),
@@ -588,7 +676,7 @@ pub fn anki_config(app: AppHandle) -> PopupAnkiConfig {
         card_format_count: if config.disabled { 0 } else { formats.len() },
         valid_format_flags: valid_format_flags(&config, formats),
         card_format_icons: formats.iter().map(|f| f.icon.clone()).collect(),
-        excluded_dictionaries: dict::term_dict_categories(&app)
+        excluded_dictionaries: dict::term_dict_categories(&app,config.profile)
             .into_iter()
             .filter(|(_, c)| *c == dict::DictionaryCategory::Exclude)
             .map(|(title, _)| title)
@@ -639,8 +727,9 @@ pub fn anki_reachable(state: State<AnkiState>) -> bool {
 }
 
 #[tauri::command]
-pub fn anki_save_settings(app: AppHandle, config: AnkiConfig) {
-    save_config(&app, &config);
+pub fn anki_save_settings(app: AppHandle, mut config: AnkiConfig) -> Result<(),String> {
+    config.profile = active(&app);
+    save_config(&app, &config)
 }
 
 #[tauri::command]
@@ -658,6 +747,22 @@ pub async fn anki_ping(app: AppHandle) -> bool {
 
 fn field_template(note_type: &str) -> Option<Vec<(&'static str, &'static str)>> {
     match note_type {
+        "Lapis-EN" => Some(vec![
+            ("Expression", "{expression}"),
+            ("ExpressionFurigana", ""),
+            ("ExpressionReading", "{ipa}"),
+            ("ExpressionAudio", "{audio}"),
+            ("SelectionText", "{popup-selection-text}"),
+            ("MainDefinition", "{glossary-first}"),
+            ("Sentence", "{sentence}"),
+            ("ShortSentence", "{short-sentence}"),
+            ("SentenceAudio", "{sasayaki-audio}"),
+            ("Picture", "{book-cover}"),
+            ("Glossary", "{glossary}"),
+            ("Frequency", "{frequencies}"),
+            ("FreqSort", "{frequency-harmonic-rank}"),
+            ("MiscInfo", "{document-title}"),
+        ]),
         "Lapis" | "Kiku" => Some(vec![
             ("Expression", "{expression}"),
             ("ExpressionFurigana", "{furigana-plain}"),
@@ -749,7 +854,9 @@ fn update_card_formats(config: &mut AnkiConfig, hachidori: bool) {
         .find(|d| !d.eq_ignore_ascii_case("Default"))
         .or_else(|| config.available_decks.first())
         .cloned();
-    let default_note_type = config.available_note_types.first().map(|n| n.name.clone());
+    let default_note_type = config.available_note_types.iter()
+        .find(|n| config.profile == Profile::En && n.name == "Lapis-EN")
+        .or_else(|| config.available_note_types.first()).map(|n|n.name.clone());
     for format in formats {
         let deck_valid = format
             .selected_deck
@@ -771,18 +878,18 @@ fn update_card_formats(config: &mut AnkiConfig, hachidori: bool) {
 }
 
 #[tauri::command]
-pub fn anki_autofill_fields(app: AppHandle, format_id: String) -> AnkiConfig {
+pub fn anki_autofill_fields(app: AppHandle, format_id: String) -> Result<AnkiConfig,String> {
     let mut config = load_config(&app);
-    let formats = if app.state::<Hachidori>().use_hachidori() {
+    let formats = if config.profile == Profile::Ja && app.state::<Hachidori>().use_hachidori() {
         &mut config.hachidori_card_formats
     } else {
         &mut config.card_formats
     };
     if let Some(format) = formats.iter_mut().find(|f| f.id == format_id) {
         autofill_field_mappings(format, &config.available_note_types);
-        save_config(&app, &config);
+        save_config(&app, &config)?;
     }
-    config
+    Ok(config)
 }
 
 fn parse_result<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, String> {
@@ -810,14 +917,19 @@ async fn fetch_decks_and_note_types(
 
 #[tauri::command]
 pub async fn anki_fetch(app: AppHandle, state: State<'_, AnkiState>) -> Result<AnkiConfig, String> {
-    match fetch_decks_and_note_types(&load_config(&app)).await {
+    let initial = load_config(&app);
+    match fetch_decks_and_note_types(&initial).await {
         Ok((decks, note_types)) => {
             let mut config = load_config(&app);
+            if initial.profile != config.profile || initial.url != config.url || initial.api_key != config.api_key {
+                return Err("Profile or Anki connection changed during refresh".into());
+            }
             config.available_decks = decks;
             config.available_note_types = note_types;
             state.reachable.store(true, Ordering::Relaxed);
-            update_card_formats(&mut config, app.state::<Hachidori>().use_hachidori());
-            save_config(&app, &config);
+            let hachidori = config.profile == Profile::Ja && app.state::<Hachidori>().use_hachidori();
+            update_card_formats(&mut config, hachidori);
+            save_config(&app, &config)?;
             Ok(config)
         }
         Err(e) => {
@@ -1239,4 +1351,91 @@ fn sha1_hex(bytes: &[u8]) -> String {
 
 fn base64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profiles::TestRoot;
+
+    #[test]
+    fn connection_and_audio_are_shared_but_cards_are_not() {
+        let root=TestRoot::new();
+        let ja_path=Profile::Ja.anki_config(&root.0);
+        profiles::save(&ja_path,&json!({
+            "url":"http://127.0.0.1:8766","apiKey":"key","localAudioPath":"japanese_english_audio.db",
+            "enableLocalAudio":true,"audioVolume":0.5,"audioEnableAutoplay":true,
+            "audioSources":[{"name":"Local","url":"local-audio://","isEnabled":true}],
+            "cardFormats":[{"id":"ja","name":"日本語","selectedDeck":"日本語","selectedNoteType":"Lapis"}],
+            "unknownBackupField":42
+        })).unwrap();
+        let mut en=read_settings(&root.0,Profile::En);
+        assert!(en.card_formats.is_empty());
+        assert_eq!(en.url.as_deref(),Some("http://127.0.0.1:8766"));
+        assert_eq!(en.api_key.as_deref(),Some("key"));
+        assert_eq!(en.audio_volume,0.5);
+        assert!(en.enable_local_audio && en.audio_enable_autoplay && en.audio_sources[0].is_enabled);
+        assert_eq!(en.local_audio_path.as_deref(),Some("japanese_english_audio.db"));
+        en.available_decks.push("English".into());
+        en.available_note_types=vec![NoteType{name:"Lapis".into(),fields:vec![]},
+            NoteType{name:"Lapis-EN".into(),fields:vec!["Expression".into(),"ExpressionReading".into()]}];
+        update_card_formats(&mut en,false);
+        en.url=Some("http://127.0.0.1:8765".into());
+        en.api_key=None;
+        en.audio_volume=0.75;
+        write_settings(&root.0,&en).unwrap();
+        let mut ja=read_settings(&root.0,Profile::Ja);
+        assert_eq!(ja.card_formats[0].selected_deck.as_deref(),Some("日本語"));
+        assert_eq!(ja.url,en.url);
+        assert!(ja.api_key.is_none());
+        assert_eq!(ja.audio_volume,0.75);
+        assert_eq!(library::read_json::<Value>(&ja_path).unwrap()["unknownBackupField"],42);
+        let local=library::read_json::<Value>(&Profile::En.anki_config(&root.0)).unwrap();
+        assert!(SHARED.iter().all(|key|local.get(*key).is_none()));
+        ja.local_audio_path=None;
+        write_settings(&root.0,&ja).unwrap();
+        let en=read_settings(&root.0,Profile::En);
+        assert!(en.local_audio_path.is_none());
+        assert_eq!(en.card_formats[0].selected_deck.as_deref(),Some("English"));
+        assert_eq!(en.card_formats[0].selected_note_type.as_deref(),Some("Lapis-EN"));
+        assert_eq!(en.card_formats[0].field_mappings["ExpressionReading"],"{ipa}");
+    }
+
+    #[test]
+    fn lapis_en_is_separate_from_japanese_templates(){
+        let fields:HashMap<_,_>=field_template("Lapis-EN").unwrap().into_iter().collect();
+        assert_eq!(fields.len(),14);
+        assert_eq!(fields["ExpressionFurigana"],"");
+        assert_eq!(fields["ExpressionReading"],"{ipa}");
+        assert_eq!(fields["ShortSentence"],"{short-sentence}");
+        assert_eq!(fields["SelectionText"],"{popup-selection-text}");
+        assert_eq!(fields["SentenceAudio"],"{sasayaki-audio}");
+        assert_eq!(fields["Picture"],"{book-cover}");
+        assert!(!fields.contains_key("PitchPosition"));
+        for name in ["Lapis","Kiku"] {
+            let ja:HashMap<_,_>=field_template(name).unwrap().into_iter().collect();
+            assert_eq!(ja["ExpressionReading"],"{reading}");
+            assert_eq!(ja["ExpressionFurigana"],"{furigana-plain}");
+            assert_eq!(ja["PitchPosition"],"{pitch-accent-positions}");
+            assert!(!ja.contains_key("ShortSentence"));
+        }
+    }
+
+    #[test]
+    fn ipa_and_sense_priority_and_legacy_payload(){
+        let mut content=HashMap::from([("reading".into(),"fallback".into()),("popupSelectionText".into(),"selection".into())]);
+        let ctx:MiningContext=serde_json::from_value(json!({
+            "pitches":[{"transcriptions":[" /a/ ",""]},{"transcriptions":["/a/","/b/"]}],
+            "selectedSense":"<i>sense</i>"
+        })).unwrap();
+        assert_eq!(ipa(&ctx,&content,||panic!()),"/a/, /b/");
+        assert_eq!(selected_sense(&ctx,&content,||panic!()),"<i>sense</i>");
+        let legacy:MiningContext=serde_json::from_value(json!({})).unwrap();
+        assert_eq!(ipa(&legacy,&content,||vec!["/ipa/".into()]),"/ipa/");
+        assert_eq!(ipa(&legacy,&content,Vec::new),"fallback");
+        assert_eq!(selected_sense(&legacy,&content,||panic!()),"selection");
+        content.clear();
+        assert_eq!(ipa(&legacy,&content,Vec::new),"");
+        assert_eq!(selected_sense(&legacy,&content,||"first".to_owned()),"first");
+    }
 }

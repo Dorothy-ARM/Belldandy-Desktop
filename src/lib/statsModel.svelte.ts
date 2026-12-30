@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { statsConfig } from "./statsConfig.svelte";
-import type { BookStatistics, ReadingDay, StatisticsPeriod } from "./types";
+import type { BookMetadata, BookStatistics, ReadingDay, StatisticsPeriod } from "./types";
+
+export type StatisticsLanguageFilter = "all" | "ja" | "en";
 
 export const periods: StatisticsPeriod[] = ["Week", "Month", "Year", "All"];
 
@@ -87,7 +89,17 @@ function sum(days: ReadingDay[], key: string): ReadingDay {
 }
 
 export class StatisticsModel {
-  books = $state<BookStatistics[]>([]);
+  allBooks = $state<BookStatistics[]>([]);
+  bookLanguages = $state<Record<string, string>>({});
+  languageFilter = $state<StatisticsLanguageFilter>("all");
+  books = $derived.by(() => {
+    if (this.languageFilter === "all") return this.allBooks;
+    return this.allBooks.filter((book) => {
+      const lang = (this.bookLanguages[book.id] ?? "").toLowerCase();
+      if (this.languageFilter === "en") return lang.startsWith("en");
+      return !lang.startsWith("en");
+    });
+  });
   period = $state<StatisticsPeriod>("Week");
   referenceDate = $state<Date>(new Date());
   selectedKey = $state<string | null>(null);
@@ -313,9 +325,18 @@ export class StatisticsModel {
   }
 
   async load() {
-    this.books = await invoke<BookStatistics[]>("load_all_statistics", {
-      resetTime: Math.round(statsConfig.statisticsResetTime * 60),
-    });
+    const [stats, library] = await Promise.all([
+      invoke<BookStatistics[]>("load_all_statistics", {
+        resetTime: Math.round(statsConfig.statisticsResetTime * 60),
+      }),
+      invoke<BookMetadata[]>("list_books").catch(() => [] as BookMetadata[]),
+    ]);
+    this.allBooks = stats;
+    this.bookLanguages = Object.fromEntries(
+      library
+        .filter((b) => b.bookLanguage)
+        .map((b) => [b.id, b.bookLanguage!]),
+    );
     this.refreshDate();
     this.referenceDate = keyToDate(this.today);
   }

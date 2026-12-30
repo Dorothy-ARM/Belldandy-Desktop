@@ -2,7 +2,7 @@
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Belldandy",
   "version": "1.3.3",
-  "identifier": "moe.antimony.belldandy.desktop",
+  "identifier": "moe.dorothy1210.belldandy",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:5173",

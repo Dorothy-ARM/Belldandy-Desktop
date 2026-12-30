@@ -9,6 +9,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <ranges>
@@ -21,7 +22,42 @@
 #include "memory/memory.hpp"
 #include "path_utils.hpp"
 
+template <>
+struct glz::meta<DictionaryRedirect> {
+  using T = DictionaryRedirect;
+  static constexpr auto value = glz::array(&T::form_of, &T::inflection_rules);
+};
+
 namespace {
+// Desktop imports keep Yomitan [form_of, rules] in the compressed JSON.
+// Extract them only for English, so existing archives need no migration.
+void extract_inline_redirects(GlossaryEntry& entry) {
+  auto definitions = glz::read_json<std::vector<glz::raw_json_view>>(entry.glossary);
+  if (!definitions) return;
+  std::string display = "[";
+  for (auto& definition : *definitions) {
+    if (definition.str.starts_with('[')) {
+      auto fields = glz::read_json<std::vector<glz::raw_json_view>>(definition.str);
+      if (fields && fields->size() == 2) {
+        if (auto redirect = glz::read_json<DictionaryRedirect>(definition.str)) {
+          entry.redirects.push_back(std::move(*redirect));
+          continue;
+        }
+      }
+    }
+    if (display.size() > 1) display += ",";
+    display += definition.str;
+  }
+  if (entry.redirects.empty()) return;
+  entry.dictionary_format_version = 2;
+  if (display.size() == 1) {
+    entry.glossary.clear();
+    entry.compressed_size = 0;
+  } else {
+    entry.glossary = display + "]";
+  }
+}
+
 template <typename T>
 T read_val(const uint8_t*& addr) {
   T val;
@@ -264,7 +300,8 @@ std::vector<TermResult> DictionaryQuery::query(const std::string& expression) co
   return results;
 }
 
-std::vector<TermResult> DictionaryQuery::query_raw(const std::string& expression) const {
+std::vector<TermResult> DictionaryQuery::query_raw(const std::string& expression, bool english) const {
+  std::vector<TermResult> entries;
   std::map<std::pair<std::string_view, std::string_view>, TermResult> term_map;
   for (const auto& [path, name, styles, data] : term_dicts_) {
     auto location = data->table(expression);
@@ -305,15 +342,18 @@ std::vector<TermResult> DictionaryQuery::query_raw(const std::string& expression
       auto term_tag_size = read_val<uint8_t>(blob_addr);
       std::string_view term_tags = read_str(blob_addr, term_tag_size);
 
+      GlossaryEntry entry;
       if (data->version >= 2) {
         auto redirect_count = read_val<uint32_t>(blob_addr);
         for (uint32_t r = 0; r < redirect_count; r++) {
           auto form_of_len = read_val<uint32_t>(blob_addr);
-          read_str(blob_addr, form_of_len);
+          auto form = read_str(blob_addr, form_of_len);
+          if (english) entry.redirects.push_back({std::string(form), {}});
           auto rule_count = read_val<uint32_t>(blob_addr);
           for (uint32_t j = 0; j < rule_count; j++) {
             auto rule_len = read_val<uint32_t>(blob_addr);
-            read_str(blob_addr, rule_len);
+            auto rule = read_str(blob_addr, rule_len);
+            if (english) entry.redirects.back().inflection_rules.emplace_back(rule);
           }
         }
       }
@@ -323,7 +363,6 @@ std::vector<TermResult> DictionaryQuery::query_raw(const std::string& expression
         score = read_val<int32_t>(blob_addr);
       }
 
-      GlossaryEntry entry;
       entry.dict_name = name;
       entry.definition_tags = definition_tags;
       entry.term_tags = term_tags;
@@ -331,6 +370,17 @@ std::vector<TermResult> DictionaryQuery::query_raw(const std::string& expression
       entry.compressed_size = glossary_size;
       entry.zstd_dict = data->zstd_dict;
 
+      if (english) {
+        entry.dictionary_format_version = data->version;
+        if (entry.redirects.empty() && glossary_size != 0) {
+          entry.glossary = decompress_glossary(entry.compressed_data, glossary_size, entry.zstd_dict);
+          extract_inline_redirects(entry);
+        }
+        // English filters POS before merging homographs.
+        entries.push_back({std::string(expr), std::string(reading), std::string(rules), score});
+        entries.back().glossaries.push_back(std::move(entry));
+        continue;
+      }
       auto [it, inserted] = term_map.try_emplace({expr, reading});
       if (inserted) {
         it->second = {.expression = std::string(expr),
@@ -352,7 +402,22 @@ std::vector<TermResult> DictionaryQuery::query_raw(const std::string& expression
     }
   }
 
+  if (english) return entries;
   return term_map | std::views::values | std::views::as_rvalue | std::ranges::to<std::vector>();
+}
+
+void DictionaryQuery::order_glossaries(std::vector<GlossaryEntry>& glossaries) const {
+  std::unordered_map<std::string_view, size_t> dictionary_order;
+  dictionary_order.reserve(term_dicts_.size());
+  for (size_t i = 0; i < term_dicts_.size(); ++i) {
+    dictionary_order.try_emplace(term_dicts_[i].name, i);
+  }
+
+  const auto rank = [&](const GlossaryEntry& glossary) {
+    const auto it = dictionary_order.find(glossary.dict_name);
+    return it == dictionary_order.end() ? term_dicts_.size() : it->second;
+  };
+  std::ranges::stable_sort(glossaries, {}, rank);
 }
 
 void DictionaryQuery::query_freq(std::vector<TermResult>& terms) const {
@@ -556,6 +621,7 @@ std::string DictionaryQuery::decompress_glossary(const void* data, size_t size, 
 
 void DictionaryQuery::materialize(TermResult& term) const {
   for (auto& g : term.glossaries) {
+    if (!g.glossary.empty()) continue;
     g.glossary = decompress_glossary(g.compressed_data, g.compressed_size, g.zstd_dict);
   }
 }

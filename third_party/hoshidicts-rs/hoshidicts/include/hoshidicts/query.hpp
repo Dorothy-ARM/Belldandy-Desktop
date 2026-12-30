@@ -27,6 +27,11 @@ struct MediaFileView {
   size_t size;
 };
 
+struct DictionaryRedirect {
+  std::string form_of;
+  std::vector<std::string> inflection_rules;
+};
+
 struct ZSTD_DDict_s;
 
 struct GlossaryEntry {
@@ -37,6 +42,8 @@ struct GlossaryEntry {
   const uint8_t* compressed_data = nullptr;
   uint32_t compressed_size = 0;
   const ZSTD_DDict_s* zstd_dict = nullptr;
+  std::vector<DictionaryRedirect> redirects;
+  int dictionary_format_version = 1;
 };
 
 struct FrequencyEntry {
@@ -114,7 +121,8 @@ class DictionaryQuery {
 
  private:
   friend class Lookup;
-  std::vector<TermResult> query_raw(const std::string& expression) const;
+  std::vector<TermResult> query_raw(const std::string& expression, bool english = false) const;
+  void order_glossaries(std::vector<GlossaryEntry>& glossaries) const;
   void query_pitch(TermResult& term) const;
   void materialize(TermResult& term) const;
 

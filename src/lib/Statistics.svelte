@@ -44,6 +44,16 @@
 <div class="flex h-full flex-col bg-base-100">
   <PageHeader title={t("阅读统计", "Statistics")}>
     {#snippet actions()}
+      <div class="join mr-1">
+        {#each [["all", t("全部", "All")], ["ja", "日本語"], ["en", "English"]] as const as [lang, label] (lang)}
+          <button
+            class="btn join-item btn-xs {model.languageFilter === lang ? 'btn-active' : 'btn-ghost'}"
+            onclick={() => (model.languageFilter = lang)}
+          >
+            {label}
+          </button>
+        {/each}
+      </div>
       <button
         class="btn btn-ghost btn-sm btn-square"
         title={t("统计设置", "Settings")}
