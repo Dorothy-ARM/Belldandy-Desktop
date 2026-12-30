@@ -5,6 +5,7 @@
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { FolderCog } from "@lucide/svelte";
+  import { t } from "./lib/i18n.svelte";
   import { chromeOverride, chromeTheme } from "./lib/theme.svelte";
   import Bookshelf from "./lib/Bookshelf.svelte";
   import DictionarySearch from "./lib/DictionarySearch.svelte";
@@ -16,8 +17,6 @@
   import type { BookHighlight } from "./lib/highlights";
   import Settings, { settingsTabs, type SettingsTab } from "./lib/Settings.svelte";
   import SourceList from "./lib/SourceList.svelte";
-  import ChangelogDialog from "./lib/ChangelogDialog.svelte";
-  import UpdateDialog from "./lib/UpdateDialog.svelte";
   import AttachDialog from "./lib/AttachDialog.svelte";
   import type {
     AppView,
@@ -332,16 +331,16 @@
       <SourceList>
         {#if view === "books"}
           <ul class="menu w-full gap-0.5 p-2">
-            {@render sourceRow({ kind: "home" }, "Home", null)}
-            {@render sourceRow({ kind: "all" }, "All Books", books.length)}
+            {@render sourceRow({ kind: "home" }, t("首页", "Home"), null)}
+            {@render sourceRow({ kind: "all" }, t("全部书籍", "All Books"), books.length)}
             {#if completedCount > 0}
-              {@render sourceRow({ kind: "completed" }, "Completed", completedCount)}
+              {@render sourceRow({ kind: "completed" }, t("已读完", "Completed"), completedCount)}
             {/if}
             {#if bookShelves.length > 0}
-              {@render sourceRow({ kind: "unshelved" }, "Unshelved", unshelvedCount)}
+              {@render sourceRow({ kind: "unshelved" }, t("未分类", "Unshelved"), unshelvedCount)}
             {/if}
             {#if visibleShelves.length > 0}
-              <li class="menu-title text-[11px] font-medium uppercase tracking-wider">Shelves</li>
+              <li class="menu-title text-[11px] font-medium uppercase tracking-wider">{t("书架", "Shelves")}</li>
               {#each visibleShelves as shelf (shelf.name)}
                 {@render sourceRow(
                   { kind: "shelf", name: shelf.name },
@@ -352,7 +351,7 @@
               {/each}
             {/if}
             {#if bookSeries.length > 0}
-              <li class="menu-title text-[11px] font-medium uppercase tracking-wider">Series</li>
+              <li class="menu-title text-[11px] font-medium uppercase tracking-wider">{t("系列", "Series")}</li>
               {#each bookSeries as group (group.key)}
                 {@render sourceRow(
                   { kind: "series", name: group.name, key: group.key },
@@ -363,7 +362,7 @@
               {/each}
             {/if}
             {#if bookAuthors.length > 0}
-              <li class="menu-title text-[11px] font-medium uppercase tracking-wider">Authors</li>
+              <li class="menu-title text-[11px] font-medium uppercase tracking-wider">{t("作者", "Authors")}</li>
               {#each bookAuthors as author (author.name)}
                 {@render sourceRow(
                   { kind: "author", name: author.name },
@@ -375,13 +374,13 @@
           </ul>
         {:else}
           <ul class="menu w-full gap-0.5 p-2">
-            {#each settingsTabs as [id, label] (id)}
+            {#each settingsTabs as [id, labelZh, labelEn] (id)}
               <li>
                 <button
                   class={settingsTab === id ? "menu-active" : ""}
                   onclick={() => (settingsTab = id)}
                 >
-                  {label}
+                  {t(labelZh, labelEn)}
                 </button>
               </li>
             {/each}
@@ -395,7 +394,7 @@
               onclick={() => manageShelves?.show()}
             >
               <FolderCog class="size-5 shrink-0" />
-              Shelves
+              {t("管理书架", "Shelves")}
             </button>
           {/if}
         {/snippet}
@@ -445,10 +444,10 @@
 
   <dialog class="modal" bind:this={renameSeriesDialog}>
     <div class="modal-box">
-      <h3 class="mb-4 text-base font-semibold">Rename Series</h3>
+      <h3 class="mb-4 text-base font-semibold">{t("重命名系列", "Rename Series")}</h3>
       <input
         class="input w-full"
-        placeholder="Series"
+        placeholder={t("系列名称", "Series")}
         bind:value={renameSeriesText}
         onkeydown={(e) => {
           if (e.key === "Enter") saveSeriesName();
@@ -456,9 +455,9 @@
       />
       <div class="modal-action">
         <form method="dialog">
-          <button class="btn btn-sm">Cancel</button>
+          <button class="btn btn-sm">{t("取消", "Cancel")}</button>
         </form>
-        <button class="btn btn-neutral btn-sm" onclick={saveSeriesName}>Save</button>
+        <button class="btn btn-neutral btn-sm" onclick={saveSeriesName}>{t("保存", "Save")}</button>
       </div>
     </div>
     <form method="dialog" class="modal-backdrop">
@@ -467,6 +466,4 @@
   </dialog>
 {/if}
 
-<ChangelogDialog />
-<UpdateDialog />
 <AttachDialog />

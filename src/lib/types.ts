@@ -14,7 +14,16 @@ export type BookMetadata = {
   hasBookInfo: boolean;
   completed?: Timestamped<number | null> | null;
   series?: string | null;
+  bookLanguage?: string | null;
+  profileId?: string | null;
   epubRemoved: boolean;
+};
+
+export type OAuthConfigInfo = {
+  clientId: string;
+  hasClientSecret: boolean;
+  hasBuiltin: boolean;
+  isCustom: boolean;
 };
 
 export type Timestamped<T> = {

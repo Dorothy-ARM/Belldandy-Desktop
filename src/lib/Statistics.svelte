@@ -3,6 +3,7 @@
   import { Settings, Trash2, X } from "@lucide/svelte";
   import DailyGoal from "./DailyGoal.svelte";
   import PageHeader from "./PageHeader.svelte";
+  import { t } from "./i18n.svelte";
   import ReadingTime from "./ReadingTime.svelte";
   import StatisticsEdit from "./StatisticsEdit.svelte";
   import StatisticsSettings from "./StatisticsSettings.svelte";
@@ -41,11 +42,11 @@
 <svelte:window onfocus={() => model.refreshDate()} />
 
 <div class="flex h-full flex-col bg-base-100">
-  <PageHeader title="Statistics">
+  <PageHeader title={t("阅读统计", "Statistics")}>
     {#snippet actions()}
       <button
         class="btn btn-ghost btn-sm btn-square"
-        title="Settings"
+        title={t("统计设置", "Settings")}
         onclick={() => settingsDialog?.showModal()}
       >
         <Settings class="size-4" />
@@ -58,33 +59,33 @@
       <div class="grid items-start gap-5 @5xl:grid-cols-2">
         <section class="flex flex-col gap-2">
           <h2 class="text-xs font-medium tracking-wide text-base-content/60 uppercase">
-            Daily Goal
+            {t("每日目标", "Daily Goal")}
           </h2>
           <DailyGoal {model} />
         </section>
 
         <section class="flex flex-col gap-2">
           <h2 class="text-xs font-medium tracking-wide text-base-content/60 uppercase">
-            Reading Time
+            {t("阅读时长", "Reading Time")}
           </h2>
           <ReadingTime {model} />
           <div class="card border border-base-300 bg-base-100">
             <ul class="list">
               <li class="list-row items-center py-2.5">
-                <span class="list-col-grow text-sm">Characters Read</span>
+                <span class="list-col-grow text-sm">{t("已读字数", "Characters Read")}</span>
                 <span class="text-sm text-base-content/70 tabular-nums">
                   {formatNumber(model.summary.charactersRead)}
                 </span>
               </li>
               <li class="list-row items-center py-2.5">
-                <span class="list-col-grow text-sm">Reading Speed</span>
+                <span class="list-col-grow text-sm">{t("阅读速度", "Reading Speed")}</span>
                 <span class="text-sm text-base-content/70 tabular-nums">
                   {formatNumber(readingSpeed(model.summary))} / h
                 </span>
               </li>
               {#if model.selectedDay === null}
                 <li class="list-row items-center py-2.5">
-                  <span class="list-col-grow text-sm">Total Time</span>
+                  <span class="list-col-grow text-sm">{t("累计时长", "Total Time")}</span>
                   <span class="text-sm text-base-content/70 tabular-nums">
                     {formatUnits(model.summary.readingTime)}
                   </span>
@@ -97,7 +98,7 @@
 
       {#if books.length > 0}
         <section class="flex flex-col gap-2">
-          <h2 class="text-xs font-medium tracking-wide text-base-content/60 uppercase">Books</h2>
+          <h2 class="text-xs font-medium tracking-wide text-base-content/60 uppercase">{t("书籍明细", "Books")}</h2>
           <div class="card overflow-hidden border border-base-300 bg-base-100">
             <ul class="list">
               {#each visible as book (book.id)}

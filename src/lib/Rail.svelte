@@ -1,5 +1,6 @@
 <script lang="ts">
   import { BookOpen, ChartLine, LibraryBig, Settings } from "@lucide/svelte";
+  import { t } from "./i18n.svelte";
   import Titlebar from "./Titlebar.svelte";
   import type { AppView } from "./types";
 
@@ -11,11 +12,11 @@
     onNavigate: (view: AppView) => void;
   } = $props();
 
-  const destinations = [
-    ["books", "Books", LibraryBig],
-    ["dictionary", "Dictionary", BookOpen],
-    ["statistics", "Statistics", ChartLine],
-  ] as const;
+  const destinations = $derived([
+    ["books", t("书架", "Books"), LibraryBig],
+    ["dictionary", t("词典", "Dictionary"), BookOpen],
+    ["statistics", t("统计", "Statistics"), ChartLine],
+  ] as const);
 
   const menu =
     "menu w-full gap-1 px-1.5 [--menu-active-bg:var(--color-base-300)] " +
@@ -43,7 +44,7 @@
     <li>
       <button
         class="{item} {view === 'settings' ? 'menu-active' : ''}"
-        data-tip="Settings"
+        data-tip={t("设置", "Settings")}
         onclick={() => onNavigate("settings")}
       >
         <Settings class="size-6 {view === 'settings' ? '' : 'opacity-55'}" />

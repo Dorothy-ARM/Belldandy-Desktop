@@ -3,69 +3,44 @@
   import { invoke } from "@tauri-apps/api/core";
   import { ExternalLink } from "@lucide/svelte";
   import { aboutLicenses } from "./aboutLicenses";
+  import { t } from "./i18n.svelte";
   import artwork from "../../src-tauri/icons/Hoshi.icon/Assets/Artwork.png";
   import SettingsSection from "./SettingsSection.svelte";
-  import SettingRow from "./SettingRow.svelte";
 
   let version = $state("");
   getVersion().then((value) => (version = value));
 
-  let update = $state<"idle" | "checking" | "current" | "installing" | "error">("idle");
-  let updateVersion = $state<string | null>(null);
-
   function openLink(url: string) {
     invoke("open_external", { url });
-  }
-
-  async function checkUpdate() {
-    update = "checking";
-    try {
-      updateVersion = await invoke<string | null>("check_update");
-      update = updateVersion ? "idle" : "current";
-    } catch {
-      update = "error";
-    }
-  }
-
-  async function installUpdate() {
-    update = "installing";
-    try {
-      await invoke("install_update");
-    } catch {
-      update = "error";
-    }
   }
 </script>
 
 <div class="card overflow-hidden border border-base-300 bg-base-100">
-  <img src={artwork} alt="" draggable="false" class="h-44 w-full object-cover object-[center_66%] [mask-image:linear-gradient(to_bottom,black_30%,transparent)]" />
+  <img src={artwork} alt="Belldandy" draggable="false" class="h-44 w-full object-cover object-[center_28%] [mask-image:linear-gradient(to_bottom,black_38%,transparent)]" />
   <div class="card-body -mt-6">
     <div class="mb-2">
-      <h2 class="text-2xl font-semibold">Hoshi Reader Desktop</h2>
-      <p class="select-text text-sm text-base-content/60">Version {version}</p>
+      <h2 class="text-2xl font-semibold">Belldandy Desktop</h2>
+      <p class="select-text text-sm text-base-content/60">
+        {t("版本", "Version")} {version} · {t("基于 Hoshi Reader Desktop (GPLv3)", "Derived from Hoshi Reader Desktop (GPLv3)")}
+      </p>
+      <p class="mt-1 text-xs text-base-content/55">
+        {t("已关闭上游自动更新，数据目录与凭据库独立隔离（belldandy），与手机端 Belldandy 原配互通。", "Upstream auto-updates disabled. Isolated local data and keyring (belldandy) for Belldandy mobile sync.")}
+      </p>
     </div>
-    <SettingRow label="Updates">
-      {#if updateVersion}
-        <button class="btn btn-primary btn-sm" disabled={update === "installing"} onclick={installUpdate}>{update === "installing" ? "Installing…" : `Install ${updateVersion}`}</button>
-      {:else}
-        <div class="flex items-center gap-3">
-          {#if update === "current"}<span class="text-sm text-base-content/60">Up to date</span>{/if}
-          {#if update === "error"}<span class="text-sm text-error">Update failed</span>{/if}
-          <button class="btn btn-sm" disabled={update === "checking"} onclick={checkUpdate}>{update === "checking" ? "Checking…" : "Check for Updates"}</button>
-        </div>
-      {/if}
-    </SettingRow>
-    <button class="flex items-center justify-between gap-4 text-left text-sm" onclick={() => openLink("https://github.com/Manhhao/Hoshi-Reader-Desktop")}>
-      <span>GitHub</span><ExternalLink class="size-4 text-base-content/60" />
+    <button class="flex items-center justify-between gap-4 text-left text-sm" onclick={() => openLink("https://github.com/Dorothy-ARM/Belldandy")}>
+      <span>Belldandy GitHub</span><ExternalLink class="size-4 text-base-content/60" />
+    </button>
+    <button class="flex items-center justify-between gap-4 text-left text-sm text-base-content/70" onclick={() => openLink("https://github.com/Manhhao/Hoshi-Reader-Desktop")}>
+      <span>{t("上游 Hoshi Reader Desktop", "Upstream Hoshi Reader Desktop")}</span><ExternalLink class="size-4 text-base-content/60" />
     </button>
   </div>
 </div>
 
 <details class="group card border border-base-300 bg-base-100">
   <summary class="flex list-none cursor-pointer items-center justify-between gap-4 p-6 text-base font-semibold [&::-webkit-details-marker]:hidden">
-    <span>Dependencies and Attribution</span>
-    <span class="text-xs font-normal text-base-content/60 group-open:hidden">Show</span>
-    <span class="hidden text-xs font-normal text-base-content/60 group-open:inline">Hide</span>
+    <span>{t("开源依赖与致谢", "Dependencies and Attribution")}</span>
+    <span class="text-xs font-normal text-base-content/60 group-open:hidden">{t("展开", "Show")}</span>
+    <span class="hidden text-xs font-normal text-base-content/60 group-open:inline">{t("收起", "Hide")}</span>
   </summary>
   <div class="flex flex-col gap-6 px-6 pb-6">
     {#each aboutLicenses as section (section.title)}

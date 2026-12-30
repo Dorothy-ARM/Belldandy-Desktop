@@ -43,7 +43,6 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(
@@ -200,6 +199,9 @@ pub fn run() {
             sync::sync_disconnect,
             sync::sync_clear_cache,
             sync::sync_authenticated,
+            sync::sync_oauth_config_get,
+            sync::sync_oauth_config_save,
+            sync::sync_oauth_config_clear,
             sync::gdrive::gdrive_sync_start,
             sync::gdrive::gdrive_sync_resume,
             sync::gdrive::gdrive_sync_pause,

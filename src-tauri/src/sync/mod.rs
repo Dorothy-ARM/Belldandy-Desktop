@@ -54,6 +54,24 @@ pub fn sync_authenticated() -> bool {
 }
 
 #[tauri::command]
+pub fn sync_oauth_config_get() -> auth::OAuthConfigInfo {
+    auth::get_oauth_config()
+}
+
+#[tauri::command]
+pub fn sync_oauth_config_save(
+    client_id: String,
+    client_secret: String,
+) -> Result<auth::OAuthConfigInfo, String> {
+    auth::save_oauth_config(&client_id, &client_secret)
+}
+
+#[tauri::command]
+pub fn sync_oauth_config_clear() -> auth::OAuthConfigInfo {
+    auth::clear_oauth_config()
+}
+
+#[tauri::command]
 pub async fn sync_connect() -> Result<(), String> {
     auth::authenticate().await
 }

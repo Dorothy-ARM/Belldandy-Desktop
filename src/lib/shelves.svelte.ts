@@ -3,6 +3,7 @@ import { clearCustomShelf, renameCustomShelf } from "./bookSort.svelte";
 import { series } from "./series";
 import { seriesStore } from "./seriesStore.svelte";
 import { shellConfig } from "./shellConfig.svelte";
+import { t } from "./i18n.svelte";
 import type { BookMetadata, BookShelf, ShelfSource } from "./types";
 
 const LEGACY_ORDERS_KEY = "bookshelfShelfOrders";
@@ -127,8 +128,8 @@ export function shelfBooks(books: BookMetadata[], source: ShelfSource) {
 
 export function sourceTitle(source: ShelfSource) {
   if ("name" in source) return source.name;
-  if (source.kind === "completed") return "Completed";
-  return source.kind === "unshelved" ? "Unshelved" : "All Books";
+  if (source.kind === "completed") return t("已读完", "Completed");
+  return source.kind === "unshelved" ? t("未分类", "Unshelved") : t("全部书籍", "All Books");
 }
 
 export function sameSource(a: ShelfSource, b: ShelfSource) {

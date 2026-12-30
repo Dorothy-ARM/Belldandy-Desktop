@@ -1,5 +1,6 @@
 <script lang="ts">
   import { ArrowUpRight } from "@lucide/svelte";
+  import { t } from "./i18n.svelte";
   import GoalGauge from "./GoalGauge.svelte";
   import {
     addDays,
@@ -42,28 +43,28 @@
 
 <section class="@container/activity rounded-lg border border-base-300 bg-base-200/20 p-4">
   <header class="mb-5 flex flex-wrap items-center justify-between gap-3">
-    <h2 class="text-sm font-medium">Activity</h2>
+    <h2 class="text-sm font-medium">{t("阅读动态", "Activity")}</h2>
     <button class="btn btn-ghost btn-xs gap-1 text-base-content/60" onclick={onOpen}>
-      View statistics <ArrowUpRight class="size-3.5" />
+      {t("查看完整统计", "View statistics")} <ArrowUpRight class="size-3.5" />
     </button>
   </header>
   <div class="grid items-start gap-6 @3xl/activity:grid-cols-[16rem_minmax(0,1fr)] @5xl/activity:grid-cols-[18rem_minmax(0,1fr)_15rem]">
     <div class="flex flex-col items-center gap-2 @5xl/activity:border-r @5xl/activity:border-base-300 @5xl/activity:pr-5">
       <GoalGauge {model} editable={false} />
       <div class="flex flex-col items-center gap-1 text-xs tabular-nums">
-        <span class="text-base-content/60">Current streak</span>
-        <span class="text-sm font-medium">{streak} {streak === 1 ? "day" : "days"}</span>
+        <span class="text-base-content/60">{t("连续打卡", "Current streak")}</span>
+        <span class="text-sm font-medium">{streak} {t("天", streak === 1 ? "day" : "days")}</span>
       </div>
     </div>
 
     <div class="flex min-w-0 flex-col gap-3 self-stretch @3xl/activity:col-start-2 @3xl/activity:row-span-2 @3xl/activity:row-start-1 @5xl/activity:row-span-1">
       <div class="flex flex-wrap items-end justify-between gap-2">
         <div class="flex flex-col gap-0.5">
-          <h3 class="text-xs font-medium">Last 7 days</h3>
+          <h3 class="text-xs font-medium">{t("最近 7 天", "Last 7 days")}</h3>
           <span class="text-lg font-medium leading-snug tabular-nums">{formatUnits(recentTime)}</span>
-          <span class="text-xs text-base-content/60 tabular-nums">{formatNumber(recentCharacters)} characters</span>
+          <span class="text-xs text-base-content/60 tabular-nums">{formatNumber(recentCharacters)} {t("字", "characters")}</span>
         </div>
-        <span class="text-[11px] text-base-content/60 tabular-nums">{formatUnits(recentAverage)} average</span>
+        <span class="text-[11px] text-base-content/60 tabular-nums">{formatUnits(recentAverage)} {t("日均", "average")}</span>
       </div>
       <div class="flex min-h-32 flex-1 gap-2">
         <div class="flex min-w-0 flex-1 flex-col">

@@ -14,16 +14,81 @@ use uuid::Uuid;
 use crate::sync::client::{self, GoogleDriveError};
 use crate::sync::gdrive::manager;
 
-const SERVICE: &str = "hoshi-reader";
+const SERVICE: &str = "belldandy-desktop";
 const SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
-const CLIENT_ID: &str = match option_env!("HOSHI_GOOGLE_CLIENT_ID") {
-    Some(id) => id,
-    None => "",
+const BUILTIN_CLIENT_ID: &str = match option_env!("BELLDANDY_GOOGLE_CLIENT_ID") {
+    Some(id) if !id.is_empty() => id,
+    _ => match option_env!("HOSHI_GOOGLE_CLIENT_ID") {
+        Some(id) => id,
+        None => "",
+    },
 };
-const CLIENT_SECRET: &str = match option_env!("HOSHI_GOOGLE_CLIENT_SECRET") {
-    Some(secret) => secret,
-    None => "",
+const BUILTIN_CLIENT_SECRET: &str = match option_env!("BELLDANDY_GOOGLE_CLIENT_SECRET") {
+    Some(secret) if !secret.is_empty() => secret,
+    _ => match option_env!("HOSHI_GOOGLE_CLIENT_SECRET") {
+        Some(secret) => secret,
+        None => "",
+    },
 };
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OAuthConfigInfo {
+    pub client_id: String,
+    pub has_client_secret: bool,
+    pub has_builtin: bool,
+    pub is_custom: bool,
+}
+
+fn resolved_credentials() -> (String, String) {
+    let custom_id = get_token("customClientId").unwrap_or_default().trim().to_string();
+    let custom_secret = get_token("customClientSecret").unwrap_or_default().trim().to_string();
+    if !custom_id.is_empty() {
+        return (custom_id, custom_secret);
+    }
+    (BUILTIN_CLIENT_ID.trim().to_string(), BUILTIN_CLIENT_SECRET.trim().to_string())
+}
+
+pub fn get_oauth_config() -> OAuthConfigInfo {
+    let custom_id = get_token("customClientId").unwrap_or_default().trim().to_string();
+    let custom_secret = get_token("customClientSecret").unwrap_or_default().trim().to_string();
+    let has_builtin = RE_CLIENT_ID.is_match(BUILTIN_CLIENT_ID.trim());
+    if !custom_id.is_empty() {
+        OAuthConfigInfo {
+            client_id: custom_id,
+            has_client_secret: !custom_secret.is_empty(),
+            has_builtin,
+            is_custom: true,
+        }
+    } else {
+        OAuthConfigInfo {
+            client_id: BUILTIN_CLIENT_ID.trim().to_string(),
+            has_client_secret: !BUILTIN_CLIENT_SECRET.trim().is_empty(),
+            has_builtin,
+            is_custom: false,
+        }
+    }
+}
+
+pub fn save_oauth_config(client_id: &str, client_secret: &str) -> Result<OAuthConfigInfo, String> {
+    let id = client_id.trim();
+    if !RE_CLIENT_ID.is_match(id) {
+        return Err("Client ID 格式无效，应为 xxx.apps.googleusercontent.com".to_string());
+    }
+    let secret = client_secret.trim();
+    save_token("customClientId", id)?;
+    if !secret.is_empty() {
+        save_token("customClientSecret", secret)?;
+    }
+    Ok(get_oauth_config())
+}
+
+pub fn clear_oauth_config() -> OAuthConfigInfo {
+    for key in ["customClientId", "customClientSecret"] {
+        entry(key).delete_credential().ok();
+    }
+    get_oauth_config()
+}
 
 static RE_CLIENT_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$").unwrap());
@@ -74,8 +139,9 @@ pub fn access_token() -> Result<String, String> {
 }
 
 pub async fn authenticate() -> Result<(), String> {
-    if !RE_CLIENT_ID.is_match(CLIENT_ID) {
-        return Err("Invalid Client ID format".to_string());
+    let (client_id, _) = resolved_credentials();
+    if !RE_CLIENT_ID.is_match(&client_id) {
+        return Err("请先在同步设置中填写你的 Google Cloud Desktop OAuth Client ID 与 Secret".to_string());
     }
 
     manager::stop().await;
@@ -85,6 +151,7 @@ pub async fn authenticate() -> Result<(), String> {
 }
 
 async fn authorize() -> Result<(), String> {
+    let (client_id, client_secret) = resolved_credentials();
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let redirect_uri = format!("http://127.0.0.1:{port}");
@@ -95,7 +162,7 @@ async fn authorize() -> Result<(), String> {
 
     let auth_url = format!(
         "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&code_challenge={}&code_challenge_method=S256&state={}",
-        urlencoding::encode(CLIENT_ID),
+        urlencoding::encode(&client_id),
         urlencoding::encode(&redirect_uri),
         urlencoding::encode(SCOPE),
         challenge,
@@ -110,8 +177,8 @@ async fn authorize() -> Result<(), String> {
     let response = post_token_form(
         &[
             ("code", code.as_str()),
-            ("client_id", CLIENT_ID),
-            ("client_secret", CLIENT_SECRET),
+            ("client_id", client_id.as_str()),
+            ("client_secret", client_secret.as_str()),
             ("redirect_uri", redirect_uri.as_str()),
             ("code_verifier", verifier.as_str()),
             ("grant_type", "authorization_code"),
@@ -155,10 +222,11 @@ pub async fn refresh_access_token() -> Result<String, GoogleDriveError> {
         return Err(not_authenticated().into());
     };
 
+    let (client_id, client_secret) = resolved_credentials();
     let response = client::cancellable(post_token_form(
         &[
-            ("client_id", CLIENT_ID),
-            ("client_secret", CLIENT_SECRET),
+            ("client_id", client_id.as_str()),
+            ("client_secret", client_secret.as_str()),
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh_token.as_str()),
         ],
@@ -221,7 +289,7 @@ fn wait_for_code(listener: TcpListener, state: &str) -> Result<String, String> {
                     respond(
                         &mut stream,
                         200,
-                        "<html><body>You can close this window and return to Hoshi Reader.</body></html>",
+                        "<html><meta charset=\"utf-8\"><body>授权成功，现在可以关闭此页面并返回 Belldandy。</body></html>",
                     );
                     return Ok(code.clone());
                 }

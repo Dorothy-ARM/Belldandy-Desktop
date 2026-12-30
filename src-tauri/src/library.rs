@@ -61,6 +61,18 @@ pub struct BookMetadata {
     pub completed: Option<Timestamped<Option<i64>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub series: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub book_language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_membership_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_volume_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epub_author_checked: Option<bool>,
+    #[serde(flatten, default, skip_serializing_if = "HashMap::is_empty")]
+    pub extra: HashMap<String, serde_json::Value>,
 }
 
 impl BookMetadata {
@@ -85,8 +97,60 @@ impl BookMetadata {
             shelves: None,
             completed: None,
             series: None,
+            book_language: None,
+            profile_id: None,
+            series_membership_id: None,
+            series_volume_override: None,
+            epub_author_checked: None,
+            extra: HashMap::new(),
         }
     }
+
+    pub fn preserve_belldandy_fields(&mut self, existing: &BookMetadata) {
+        if self.book_language.is_none() {
+            self.book_language = existing.book_language.clone();
+        }
+        if self.profile_id.is_none() {
+            self.profile_id = existing.profile_id.clone();
+        }
+        if self.series_membership_id.is_none() {
+            self.series_membership_id = existing.series_membership_id.clone();
+        }
+        if self.series_volume_override.is_none() {
+            self.series_volume_override = existing.series_volume_override.clone();
+        }
+        if self.epub_author_checked.is_none() {
+            self.epub_author_checked = existing.epub_author_checked;
+        }
+        for (k, v) in &existing.extra {
+            self.extra.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
+}
+
+fn normalize_book_language(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let primary = trimmed
+        .split(['-', '_'])
+        .next()
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    match primary.as_str() {
+        "en" | "eng" => Some("en".to_string()),
+        "ja" | "jpn" | "jp" => Some("ja".to_string()),
+        "zh" | "zho" | "chi" => Some("zh".to_string()),
+        "ko" | "kor" => Some("ko".to_string()),
+        other => Some(other.to_string()),
+    }
+}
+
+fn language_from_epub(epub: &Epub) -> Option<String> {
+    epub.metadata()
+        .language()
+        .and_then(|lang| normalize_book_language(lang.value()))
 }
 
 pub fn display_title(book: &BookMetadata) -> String {
@@ -1001,6 +1065,7 @@ pub fn import_book(app: AppHandle, path: String) -> Result<BookMetadata, String>
         .into_owned();
     let title = title_from_epub(&epub, &source_name);
     let author = author_from_epub(&epub);
+    let book_language = language_from_epub(&epub);
 
     let folder = sanitize_file_name(&title);
     let root = books_dir(&app);
@@ -1027,8 +1092,10 @@ pub fn import_book(app: AppHandle, path: String) -> Result<BookMetadata, String>
 
     let existing = load_metadata_at(&dir);
     let mut meta = BookMetadata::new(title, author, cover, folder.clone(), now_apple());
+    meta.book_language = book_language;
     if let Some(existing) = &existing {
         meta.id = existing.id.clone();
+        meta.preserve_belldandy_fields(existing);
     }
     meta.epub = Some(source_name);
     meta.renamed_title = existing

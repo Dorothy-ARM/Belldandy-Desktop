@@ -1,15 +1,19 @@
 [package]
-name = "hoshi-reader"
+name = "belldandy-desktop"
 version = "1.3.3"
-description = "Japanese EPUB reader for macOS and Windows"
-authors = ["Manhhao"]
+description = "Belldandy — English & Japanese EPUB and audiobook immersion reader"
+authors = ["Dorothy-ARM", "Manhhao"]
 license = "GPL-3.0-or-later"
-repository = "https://github.com/Manhhao/Hoshi-Reader-Desktop"
+repository = "https://github.com/Dorothy-ARM/Belldandy"
 edition = "2024"
 rust-version = "1.99"
 
 [lib]
-name = "hoshi_reader_lib"
+name = "belldandy_desktop_lib"
+
+[[bin]]
+name = "Belldandy"
+path = "src/main.rs"
 
 [build-dependencies]
 tauri-build = { version = "2.7.4", features = [] }
@@ -41,7 +45,6 @@ unicode-normalization = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tokio = { version = "1", features = ["sync", "time", "macros", "fs", "io-util"] }
 tokio-util = { version = "0.7", features = ["io"] }
-tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "zip"] }
 opus = "0.4"
 ogg = "0.9"
 rubato = "5"

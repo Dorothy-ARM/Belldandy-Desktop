@@ -622,6 +622,7 @@ impl SyncStorage {
             metadata.id = old.id.clone();
             metadata.epub = old.epub.clone();
             metadata.series = old.series.clone();
+            metadata.preserve_belldandy_fields(old);
         }
         metadata.renamed_title = (metadata.title != book.metadata.value.title)
             .then(|| book.metadata.value.title.clone());

@@ -1,15 +1,15 @@
 <script module lang="ts">
   export const settingsTabs = [
-    ["appearance", "Appearance"],
-    ["dictionaries", "Dictionaries"],
-    ["anki", "Anki"],
-    ["audio", "Audio"],
-    ["syncing", "Syncing"],
-    ["input", "Input"],
-    ["sasayaki", "Sasayaki"],
-    ["presence", "Discord"],
-    ["backup", "Backup"],
-    ["about", "About"],
+    ["appearance", "外观与排版", "Appearance"],
+    ["dictionaries", "词典", "Dictionaries"],
+    ["anki", "Anki 挖矿", "Anki"],
+    ["audio", "音频", "Audio"],
+    ["syncing", "云同步", "Syncing"],
+    ["input", "输入与快捷键", "Input"],
+    ["sasayaki", "有声书", "Sasayaki"],
+    ["presence", "Discord", "Discord"],
+    ["backup", "备份与恢复", "Backup"],
+    ["about", "关于", "About"],
   ] as const;
   export type SettingsTab = (typeof settingsTabs)[number][0];
 </script>
@@ -38,9 +38,11 @@
     AnkiCardFormat,
     AnkiSettings,
     GoogleDriveSyncStatus,
+    OAuthConfigInfo,
     SyncFlow,
     SyncTransfer,
   } from "./types";
+  import { t } from "./i18n.svelte";
   import BookCover from "./BookCover.svelte";
   import { schemeUrl } from "./scheme";
   import {
@@ -89,10 +91,21 @@
     onReload: () => Promise<void>;
   } = $props();
 
-  const tabLabel = $derived(settingsTabs.find(([id]) => id === tab)![1]);
+  const tabEntry = $derived(settingsTabs.find(([id]) => id === tab)!);
+  const tabLabel = $derived(t(tabEntry[1], tabEntry[2]));
 
   let syncAuthenticated = $state(false);
   let syncConnecting = $state(false);
+  let oauthConfig = $state<OAuthConfigInfo>({
+    clientId: "",
+    hasClientSecret: false,
+    hasBuiltin: false,
+    isCustom: false,
+  });
+  let oauthClientIdDraft = $state("");
+  let oauthClientSecretDraft = $state("");
+  let oauthSaving = $state(false);
+  let oauthSavedHint = $state<string | null>(null);
   let driveStatus = $state<GoogleDriveSyncStatus>({
     lastSync: null,
     isSyncing: false,
@@ -156,6 +169,35 @@
 
   async function refreshSyncStatus() {
     syncAuthenticated = await invoke<boolean>("sync_authenticated");
+    const cfg = await invoke<OAuthConfigInfo>("sync_oauth_config_get");
+    oauthConfig = cfg;
+    if (!oauthClientIdDraft && cfg.clientId) {
+      oauthClientIdDraft = cfg.clientId;
+    }
+  }
+
+  async function saveOAuthConfig() {
+    oauthSaving = true;
+    oauthSavedHint = null;
+    try {
+      oauthConfig = await invoke<OAuthConfigInfo>("sync_oauth_config_save", {
+        clientId: oauthClientIdDraft,
+        clientSecret: oauthClientSecretDraft,
+      });
+      oauthClientSecretDraft = "";
+      oauthSavedHint = t("已保存到系统凭据库，现在可以点击连接 Google Drive", "Saved to keyring. You can now connect Google Drive.");
+    } catch (e) {
+      await message(String(e), { title: t("凭据错误", "Error"), kind: "error" });
+    } finally {
+      oauthSaving = false;
+    }
+  }
+
+  async function clearOAuthConfig() {
+    oauthConfig = await invoke<OAuthConfigInfo>("sync_oauth_config_clear");
+    oauthClientIdDraft = oauthConfig.clientId;
+    oauthClientSecretDraft = "";
+    oauthSavedHint = t("已清除自定义凭据", "Custom credentials cleared.");
   }
 
   refreshSyncStatus();
@@ -1438,37 +1480,93 @@
           </div>
         </div>
       {:else if tab === "syncing"}
-        <SettingsSection title="Syncing">
+        <SettingsSection title={t("Google Drive 云同步", "Syncing")}>
           <SettingToggle
-            label="Enable"
+            label={t("启用云同步", "Enable")}
             bind:checked={syncConfig.enableSync}
             onchange={changeEnableSync}
           />
-          <SettingRow label="Provider">
+          <SettingRow label={t("同步服务", "Provider")}>
             <select class="select select-sm w-36" bind:value={syncConfig.syncProvider} onchange={saveSyncConfig}>
               {#each syncProviders as provider (provider.id)}
                 <option value={provider.id}>{provider.label}</option>
               {/each}
             </select>
           </SettingRow>
-          <p class="text-xs text-base-content/60">Sync your library between Hoshi Reader devices.</p>
+          <p class="text-xs text-base-content/60">
+            {t("使用与你手机 Belldandy 同一个 Google Cloud 项目的 Desktop OAuth 凭据，即可通过 Google Drive 双向同步书籍、进度、高亮、书架与阅读统计。", "Sync your library between Belldandy and Hoshi Reader devices.")}
+          </p>
         </SettingsSection>
+
+        <div class="card border border-base-300 bg-base-100">
+          <div class="card-body gap-3">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-sm font-medium">{t("Google Cloud OAuth 凭据", "Google Cloud OAuth Credentials")}</h3>
+              <span class="text-xs text-base-content/60">
+                {oauthConfig.isCustom
+                  ? t("已配置自定义凭据", "Custom configured")
+                  : oauthConfig.hasBuiltin
+                    ? t("使用内置凭据", "Built-in")
+                    : t("未配置", "Not configured")}
+              </span>
+            </div>
+            <label class="flex flex-col gap-1">
+              <span class="text-xs text-base-content/60">Desktop Client ID</span>
+              <input
+                type="text"
+                class="input input-sm w-full font-mono text-xs"
+                placeholder="1234567890-xxxx.apps.googleusercontent.com"
+                bind:value={oauthClientIdDraft}
+              />
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="text-xs text-base-content/60">
+                Client Secret {oauthConfig.hasClientSecret ? t("（已保存，留空则保持不变）", "(saved; leave blank to keep)") : ""}
+              </span>
+              <input
+                type="password"
+                class="input input-sm w-full font-mono text-xs"
+                placeholder="GOCSPX-..."
+                bind:value={oauthClientSecretDraft}
+              />
+            </label>
+            <div class="flex items-center gap-2">
+              <button
+                class="btn btn-primary btn-sm"
+                disabled={oauthSaving || !oauthClientIdDraft.trim()}
+                onclick={saveOAuthConfig}
+              >
+                {oauthSaving ? t("保存中…", "Saving…") : t("保存凭据", "Save Credentials")}
+              </button>
+              {#if oauthConfig.isCustom}
+                <button class="btn btn-ghost btn-sm" onclick={clearOAuthConfig}>
+                  {t("清除", "Clear")}
+                </button>
+              {/if}
+            </div>
+            {#if oauthSavedHint}
+              <p class="text-xs text-success">{oauthSavedHint}</p>
+            {/if}
+          </div>
+        </div>
 
         {#if syncConfig.enableSync}
           <div class="card border border-base-300 bg-base-100">
             <div class="card-body gap-3">
-              <SettingRow label="Status">
+              <SettingRow label={t("连接状态", "Status")}>
                 <span class="text-sm text-base-content/60">
-                  {syncAuthenticated ? (driveStatus.attachPending ? "Choice needed" : "Connected") : "Not connected"}
+                  {syncAuthenticated
+                    ? (driveStatus.attachPending ? t("需要选择书库合并方式", "Choice needed") : t("已连接", "Connected"))
+                    : t("未连接", "Not connected")}
                 </span>
               </SettingRow>
               {#if syncAuthenticated}
                 <div class="flex items-center gap-2">
                   <button class="btn btn-outline btn-error btn-sm" onclick={clearSyncCache}>
-                    Clear Cache
+                    {t("清除缓存", "Clear Cache")}
                   </button>
                   <button class="btn btn-outline btn-error btn-sm" onclick={signOutSync}>
-                    Sign out
+                    {t("退出登录", "Sign out")}
                   </button>
                 </div>
               {:else}
@@ -1478,7 +1576,7 @@
                     onclick={connectGoogleDrive}
                     disabled={syncConnecting}
                   >
-                    Connect Google Drive
+                    {t("连接 Google Drive", "Connect Google Drive")}
                   </button>
                   {#if syncConnecting}
                     <span class="loading loading-spinner loading-xs"></span>

@@ -4,6 +4,7 @@
   import { Plus, Trash2 } from "@lucide/svelte";
   import { defaultFonts, readerConfig, saveReaderConfig } from "./readerConfig.svelte";
   import type { ProgressCount } from "./readerConfig.svelte";
+  import { setUiLocale, t, uiConfig } from "./i18n.svelte";
   import SettingGroup from "./SettingGroup.svelte";
   import SettingsSection from "./SettingsSection.svelte";
   import SettingRow from "./SettingRow.svelte";
@@ -109,7 +110,7 @@
 
 {#snippet themePicker()}
   <div class="join w-full">
-    {#each ["System", "Light", "Dark", "Sepia", "Custom"] as const as theme (theme)}
+    {#each [["System", t("跟随系统", "System")], ["Light", t("浅色", "Light")], ["Dark", t("深色", "Dark")], ["Sepia", t("羊皮纸", "Sepia")], ["Custom", t("自定义", "Custom")]] as const as [theme, label] (theme)}
       <button
         class="btn join-item btn-sm flex-1 px-0 {readerConfig.theme === theme ? 'btn-active' : ''}"
         onclick={() => {
@@ -117,7 +118,7 @@
           saveReaderConfig();
         }}
       >
-        {theme}
+        {label}
       </button>
     {/each}
   </div>
@@ -182,7 +183,7 @@
         {/each}
       </div>
     </SettingRow>
-    {#each [["Background Color", "backgroundColor"], ["Text Color", "textColor"], ["Info Color", "infoColor"]] as const as [label, key] (key)}
+    {#each [[t("背景颜色", "Background Color"), "backgroundColor"], [t("正文颜色", "Text Color"), "textColor"], [t("辅助信息颜色", "Info Color"), "infoColor"]] as const as [label, key] (key)}
       <SettingRow {label} {compact}>
         <input
           type="color"
@@ -659,12 +660,24 @@
     <SettingGroup>{@render popupToggles()}</SettingGroup>
   {/if}
 {:else}
-  <SettingsSection title="Theme">
+  <SettingsSection title={t("主题与界面", "Theme")}>
+    <SettingRow label={t("界面语言", "Interface Language")}>
+      <div class="join">
+        {#each [["zh-CN", "简体中文"], ["en", "English"]] as const as [code, label] (code)}
+          <button
+            class="btn join-item btn-sm {uiConfig.locale === code ? 'btn-active' : ''}"
+            onclick={() => setUiLocale(code)}
+          >
+            {label}
+          </button>
+        {/each}
+      </div>
+    </SettingRow>
     {@render themePicker()}
     {@render themeOptions()}
   </SettingsSection>
-  <SettingsSection title="Text">{@render text()}</SettingsSection>
-  <SettingsSection title="Layout">
+  <SettingsSection title={t("字体与方向", "Text")}>{@render text()}</SettingsSection>
+  <SettingsSection title={t("版面布局", "Layout")}>
     {@render continuous()}
     {#if !readerConfig.continuousMode}
       {@render paragraph()}
@@ -676,12 +689,12 @@
     {/if}
   </SettingsSection>
   {#if !readerConfig.continuousMode}
-    <SettingsSection title="Two-Page Spread">{@render spread()}</SettingsSection>
+    <SettingsSection title={t("双页跨页", "Two-Page Spread")}>{@render spread()}</SettingsSection>
   {/if}
-  <SettingsSection title="Window">{@render fullscreen()}</SettingsSection>
-  <SettingsSection title="Progress">{@render progress()}</SettingsSection>
-  <SettingsSection title="Display">{@render display()}</SettingsSection>
-  <SettingsSection title="Popup">{@render popupSliders()}{@render popupToggles()}</SettingsSection>
+  <SettingsSection title={t("窗口", "Window")}>{@render fullscreen()}</SettingsSection>
+  <SettingsSection title={t("进度显示", "Progress")}>{@render progress()}</SettingsSection>
+  <SettingsSection title={t("统计信息", "Display")}>{@render display()}</SettingsSection>
+  <SettingsSection title={t("词典弹窗", "Popup")}>{@render popupSliders()}{@render popupToggles()}</SettingsSection>
 {/if}
 
 <div hidden>
@@ -694,16 +707,16 @@
     }}
   >
     <form method="dialog" class="modal-box" onsubmit={createTheme}>
-      <h3 class="mb-4 text-base font-semibold">New Theme</h3>
+      <h3 class="mb-4 text-base font-semibold">{t("新建自定义主题", "New Theme")}</h3>
       <input
         class="input w-full"
-        placeholder="Theme name"
+        placeholder={t("主题名称", "Theme name")}
         bind:value={themeName}
         required
       />
       <div class="modal-action">
-        <button type="button" class="btn btn-sm" onclick={() => themeDialog?.close()}>Cancel</button>
-        <button class="btn btn-neutral btn-sm">Create</button>
+        <button type="button" class="btn btn-sm" onclick={() => themeDialog?.close()}>{t("取消", "Cancel")}</button>
+        <button class="btn btn-neutral btn-sm">{t("创建", "Create")}</button>
       </div>
     </form>
     <form method="dialog" class="modal-backdrop">
