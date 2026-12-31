@@ -79,6 +79,37 @@ fn lookup(app: &AppHandle, url: &str) -> Option<Vec<u8>> {
     lookup_in(&open_db(app)?, url)
 }
 
+fn english_title_case(text: &str) -> String {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut out = String::with_capacity(text.len());
+    out.extend(first.to_uppercase());
+    out.push_str(chars.as_str());
+    out
+}
+
+fn english_order_sql() -> &'static str {
+    "CASE WHEN ?7 = 'en' AND LOWER(source) IN
+         ('nhk16','daijisen','shinmeikai8','jpod','jpod_alternate','taas','ozk5') THEN 1 ELSE 0 END,
+     CASE WHEN expression = ?1 THEN 0 WHEN expression = ?2 THEN 1 ELSE 2 END,
+     CASE
+         WHEN LOWER(source) = 'en_us' OR source LIKE 'OALD10%US%' OR source LIKE 'OALD10%美音%' THEN 0
+         WHEN LOWER(source) = 'en_uk' OR source LIKE 'OALD10%UK%' OR source LIKE 'OALD10%英音%' THEN 1
+         WHEN source LIKE '%美音%' THEN 2
+         WHEN source LIKE '%英音%' THEN 3
+         WHEN LOWER(source) = 'cambridge' THEN 4
+         WHEN LOWER(source) = 'oxford' THEN 5
+         WHEN LOWER(source) = 'ldoce' THEN 6
+         WHEN LOWER(source) = 'collins' THEN 7
+         WHEN LOWER(source) = 'mw' THEN 8
+         WHEN LOWER(source) = 'wiktionary' THEN 9
+         WHEN LOWER(source) = 'forvo' THEN 10
+         ELSE 999
+     END, source, display, file"
+}
+
 fn lookup_in(conn: &Connection, url: &str) -> Option<Vec<u8>> {
     let term = query_param(url, "term").unwrap_or_default();
     let reading = katakana_to_hiragana(&query_param(url, "reading").unwrap_or_default());
@@ -97,19 +128,35 @@ fn lookup_in(conn: &Connection, url: &str) -> Option<Vec<u8>> {
     if sources.is_empty() && !clean.is_empty() && (has_case || term != clean || profile.as_deref() == Some("en")) {
         let straight = clean.replace(['’','‘'], "'");
         let lower = straight.to_lowercase();
-        let sql = format!(
+        let title = english_title_case(&lower);
+        let upper = straight.to_uppercase();
+        let order = english_order_sql();
+        let profile_arg = profile.as_deref().unwrap_or("");
+        // Use indexed exact lookup first so multi-GB databases avoid full table scans.
+        let indexed_sql = format!(
             "SELECT source, display, file, expression, reading, 0 AS rank FROM entries
-             WHERE (LOWER(expression) IN (LOWER(?1), LOWER(?2), LOWER(?3), ?4)) AND {AUDIO_FILE_FILTER}
-             ORDER BY CASE WHEN ?5 = 'en' AND LOWER(source) IN
-                 ('nhk16','daijisen','shinmeikai8','jpod','jpod_alternate','taas','ozk5') THEN 1 ELSE 0 END,
-                CASE WHEN expression = ?1 THEN 0 WHEN expression = ?2 THEN 1 ELSE 2 END,
-                CASE LOWER(source)
-                    WHEN 'en_us' THEN 0 WHEN 'en_uk' THEN 1
-                    WHEN 'cambridge' THEN 2 WHEN 'oxford' THEN 3 WHEN 'ldoce' THEN 4
-                    WHEN 'collins' THEN 5 WHEN 'mw' THEN 6 WHEN 'wiktionary' THEN 7
-                    WHEN 'forvo' THEN 8 ELSE 999 END, source, display, file"
+             WHERE expression IN (?1, ?2, ?3, ?4, ?5, ?6) AND {AUDIO_FILE_FILTER}
+             ORDER BY {order}"
         );
-        sources = query_sources(conn,&sql,vec![&term,clean,&straight,&lower,profile.as_deref().unwrap_or("")],english || latin)?;
+        sources = query_sources(
+            conn,
+            &indexed_sql,
+            vec![&term, clean, &straight, &lower, &title, &upper, profile_arg],
+            english || latin,
+        )?;
+        if sources.is_empty() {
+            let fallback_sql = format!(
+                "SELECT source, display, file, expression, reading, 0 AS rank FROM entries
+                 WHERE LOWER(expression) IN (LOWER(?1), LOWER(?2), LOWER(?3), ?4, LOWER(?5), LOWER(?6)) AND {AUDIO_FILE_FILTER}
+                 ORDER BY {order}"
+            );
+            sources = query_sources(
+                conn,
+                &fallback_sql,
+                vec![&term, clean, &straight, &lower, &title, &upper, profile_arg],
+                english || latin,
+            )?;
+        }
     }
     if sources.is_empty() && !matches!(profile.as_deref(), Some("ja" | "en")) && latin && !reading.is_empty() && reading != term {
         sources = japanese_sources(conn,&term,&reading)?;
@@ -315,5 +362,26 @@ mod tests {
         assert_eq!(sources(&conn,"local-audio://?term=hello")[0]["name"],"Cambridge 美音");
         assert_eq!(sources(&conn,"local-audio://?term=CAN’T")[0]["name"],"Forvo");
         assert!(sources(&conn,"local-audio://?term=!!!").is_empty());
+    }
+
+    #[test]
+    fn oald_and_bilingual_db_sources_prioritize_us_before_uk() {
+        let conn = database();
+        conn.execute_batch("INSERT INTO entries VALUES
+            ('Longman LPD3 英音','UK','lpd_uk.mp3','water',NULL),
+            ('Longman LPD3 美音','US','lpd_us.mp3','water',NULL),
+            ('OALD10 2 UK (英音)','UK: /ˈwɔːtə(r)/','oald_uk.mp3','water',NULL),
+            ('OALD10 1 US (美音)','US: /ˈwɔːtər/','oald_us.mp3','water',NULL);").unwrap();
+        let rows = sources(&conn, "local-audio://?term=Water&profile=en");
+        let names: Vec<_> = rows.iter().map(|v| v["name"].as_str().unwrap()).collect();
+        assert_eq!(
+            names,
+            [
+                "OALD10 1 US (美音) US: /ˈwɔːtər/",
+                "OALD10 2 UK (英音) UK: /ˈwɔːtə(r)/",
+                "Longman LPD3 美音 US",
+                "Longman LPD3 英音 UK"
+            ]
+        );
     }
 }
