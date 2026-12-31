@@ -25,6 +25,7 @@ mod media_controls;
 mod menu_theme;
 mod pcm;
 mod profiles;
+mod report;
 mod sasayaki;
 mod search;
 mod short_sentence;
@@ -154,6 +155,8 @@ pub fn run() {
             statistics::delete_reading_sessions,
             statistics::load_all_statistics,
             statistics::clear_statistics_archive,
+            report::build_learning_report,
+            report::export_learning_report_html,
             sasayaki::sasayaki_match,
             sasayaki::sasayaki_load_match,
             sasayaki::sasayaki_load_playback,

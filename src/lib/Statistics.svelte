@@ -2,6 +2,7 @@
   import { listen } from "@tauri-apps/api/event";
   import { Settings, Trash2, X } from "@lucide/svelte";
   import DailyGoal from "./DailyGoal.svelte";
+  import LearningTrendReport from "./LearningTrendReport.svelte";
   import PageHeader from "./PageHeader.svelte";
   import { t } from "./i18n.svelte";
   import ReadingTime from "./ReadingTime.svelte";
@@ -17,6 +18,7 @@
   } from "./statsModel.svelte";
 
   const model = new StatisticsModel();
+  let activeTab = $state<"daily" | "trend">("daily");
   let edit = $state<ReturnType<typeof StatisticsEdit>>();
   let settingsDialog = $state<HTMLDialogElement>();
 
@@ -44,6 +46,20 @@
 <div class="flex h-full flex-col bg-base-100">
   <PageHeader title={t("阅读统计", "Statistics")}>
     {#snippet actions()}
+      <div class="join mr-2">
+        <button
+          class="btn join-item btn-xs {activeTab === 'daily' ? 'btn-active' : 'btn-ghost'}"
+          onclick={() => (activeTab = "daily")}
+        >
+          {t("日常统计", "Daily")}
+        </button>
+        <button
+          class="btn join-item btn-xs {activeTab === 'trend' ? 'btn-active' : 'btn-ghost'}"
+          onclick={() => (activeTab = "trend")}
+        >
+          {t("学习趋势", "Trend Report")}
+        </button>
+      </div>
       <div class="join mr-1">
         {#each [["all", t("全部", "All")], ["ja", "日本語"], ["en", "English"]] as const as [lang, label] (lang)}
           <button
@@ -66,6 +82,9 @@
 
   <main class="min-h-0 flex-1 overflow-y-auto">
     <div class="@container mx-auto flex max-w-6xl flex-col gap-5 p-4">
+      {#if activeTab === "trend"}
+        <LearningTrendReport language={model.languageFilter} />
+      {:else}
       <div class="grid items-start gap-5 @5xl:grid-cols-2">
         <section class="flex flex-col gap-2">
           <h2 class="text-xs font-medium tracking-wide text-base-content/60 uppercase">
@@ -166,6 +185,7 @@
             </button>
           {/if}
         </section>
+      {/if}
       {/if}
     </div>
   </main>
