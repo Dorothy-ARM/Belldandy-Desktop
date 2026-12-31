@@ -468,6 +468,165 @@ window.hoshiSelection = {
         return { node, offset };
     },
 
+    splitSentencesWithOffsets(text, isEnglish) {
+        if (!text) return [];
+        const parts = [];
+        if (isEnglish) {
+            const abbrevRe = /\b(?:Mr|Mrs|Ms|Mx|Dr|Prof|Rev|Capt|Lt|Gen|St|e\.g|i\.e|a\.m|p\.m|U\.S|U\.K)$/i;
+            let start = 0;
+            for (let i = 0; i < text.length; i++) {
+                const ch = text[i];
+                if (ch !== '.' && ch !== '!' && ch !== '?') continue;
+                if (ch === '.' && abbrevRe.test(text.slice(Math.max(0, i - 12), i))) continue;
+                if (ch === '.' && text[i + 1] === '.') continue;
+                let end = i + 1;
+                while (end < text.length && /["”’'\)\]]/.test(text[end])) end++;
+                if (end < text.length && !/\s/.test(text[end])) continue;
+                const nextWord = text.slice(end).trimStart();
+                if (/^[a-z]/.test(nextWord)) continue;
+                const seg = text.slice(start, end).replace(/\s+/g, ' ').trim();
+                if (seg) parts.push({ text: seg, start, end });
+                start = end;
+            }
+            const tail = text.slice(start).replace(/\s+/g, ' ').trim();
+            if (tail) parts.push({ text: tail, start, end: text.length });
+            return parts;
+        }
+        let start = 0;
+        for (let i = 0; i < text.length; i++) {
+            const ch = text[i];
+            if (ch === '\n' || ch === '\r') {
+                const seg = text.slice(start, i).trim();
+                if (seg) parts.push({ text: seg, start, end: i });
+                start = i + 1;
+                continue;
+            }
+            if (!this.sentenceDelimiters.includes(ch)) continue;
+            let end = i + 1;
+            while (end < text.length && this.trailingSentenceChars.includes(text[end])) end++;
+            const seg = text.slice(start, end).trim();
+            if (seg) parts.push({ text: seg, start, end });
+            start = end;
+        }
+        const tail = text.slice(start).trim();
+        if (tail) parts.push({ text: tail, start, end: text.length });
+        return parts;
+    },
+
+    blockTextWithoutFurigana(el, targetNode = null, targetOffset = 0) {
+        if (!el) return { text: '', hitOffset: -1 };
+        const walker = this.createWalker(el);
+        let out = '';
+        let hitOffset = -1;
+        let n;
+        while ((n = walker.nextNode())) {
+            const s = n.textContent || '';
+            if (targetNode && n === targetNode) {
+                hitOffset = out.length + Math.min(targetOffset, s.length);
+            }
+            out += s;
+        }
+        return { text: out, hitOffset };
+    },
+
+    isLeafTextBlock(el) {
+        if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
+        const tag = el.tagName;
+        if (!/^(P|LI|BLOCKQUOTE|DIV|H1|H2|H3|H4|H5|H6)$/.test(tag)) return false;
+        if (el.closest('rt, rp, script, style, noscript')) return false;
+        return !el.querySelector('p, li, blockquote, h1, h2, h3, h4, h5, h6, div');
+    },
+
+    adjacentLeafBlocks(para, direction, maxBlocks = 6) {
+        const boundary = para.closest('[data-chapter], section, article') || document.body;
+        const found = [];
+        let cur = para;
+        let steps = 0;
+        const MAX_STEPS = 80;
+        while (cur && cur !== boundary && found.length < maxBlocks && steps < MAX_STEPS) {
+            steps++;
+            const sibling = direction < 0 ? cur.previousElementSibling : cur.nextElementSibling;
+            if (!sibling) {
+                cur = cur.parentElement;
+                continue;
+            }
+            const stack = [sibling];
+            while (stack.length > 0 && found.length < maxBlocks && steps < MAX_STEPS) {
+                steps++;
+                const el = stack.pop();
+                if (!el || el.nodeType !== Node.ELEMENT_NODE) continue;
+                if (this.isLeafTextBlock(el)) {
+                    found.push(el);
+                    continue;
+                }
+                const children = el.children;
+                if (!children || !children.length) continue;
+                if (direction < 0) {
+                    for (let i = 0; i < children.length; i++) stack.push(children[i]);
+                } else {
+                    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+                }
+            }
+            cur = sibling;
+        }
+        return found;
+    },
+
+    getContextSentences(startNode, startOffset, currentSentence, maxNeighbors = 3) {
+        if (!window.hoshiReader || !currentSentence) {
+            return { prevSentences: [], nextSentences: [] };
+        }
+        const isEnglish = this.isEnglishMode();
+        const para = this.findParagraph(startNode);
+        if (!para || para === document.body) {
+            return { prevSentences: [], nextSentences: [] };
+        }
+
+        const { text: paraText, hitOffset } = this.blockTextWithoutFurigana(para, startNode, startOffset);
+        const curSentences = this.splitSentencesWithOffsets(paraText, isEnglish);
+        let curIdx = -1;
+        if (hitOffset >= 0) {
+            curIdx = curSentences.findIndex((s) => hitOffset >= s.start && hitOffset <= s.end);
+        }
+        if (curIdx < 0) {
+            const needle = currentSentence.replace(/\s+/g, isEnglish ? ' ' : '').trim();
+            curIdx = curSentences.findIndex((s) => s.text === needle);
+        }
+        if (curIdx < 0) {
+            return { prevSentences: [], nextSentences: [] };
+        }
+
+        const prevSentences = [];
+        for (let i = curIdx - 1; i >= 0 && prevSentences.length < maxNeighbors; i--) {
+            prevSentences.unshift(curSentences[i].text);
+        }
+        if (prevSentences.length < maxNeighbors) {
+            for (const block of this.adjacentLeafBlocks(para, -1, 6)) {
+                const list = this.splitSentencesWithOffsets(this.blockTextWithoutFurigana(block).text, isEnglish);
+                for (let i = list.length - 1; i >= 0 && prevSentences.length < maxNeighbors; i--) {
+                    prevSentences.unshift(list[i].text);
+                }
+                if (prevSentences.length >= maxNeighbors) break;
+            }
+        }
+
+        const nextSentences = [];
+        for (let i = curIdx + 1; i < curSentences.length && nextSentences.length < maxNeighbors; i++) {
+            nextSentences.push(curSentences[i].text);
+        }
+        if (nextSentences.length < maxNeighbors) {
+            for (const block of this.adjacentLeafBlocks(para, 1, 6)) {
+                const list = this.splitSentencesWithOffsets(this.blockTextWithoutFurigana(block).text, isEnglish);
+                for (let i = 0; i < list.length && nextSentences.length < maxNeighbors; i++) {
+                    nextSentences.push(list[i].text);
+                }
+                if (nextSentences.length >= maxNeighbors) break;
+            }
+        }
+
+        return { prevSentences, nextSentences };
+    },
+
     selectText(x, y, maxLength, scanLinks = false) {
         const el = document.elementFromPoint(x, y);
         if (!scanLinks && el?.closest('a')) {
@@ -544,10 +703,13 @@ window.hoshiSelection = {
         };
         
         const { sentence, clozeOffset } = this.getSentence(hit.node, hit.offset);
+        const { prevSentences, nextSentences } = this.getContextSentences(hit.node, hit.offset, sentence, 3);
         const normalizedOffset = window.hoshiReader ? this.getNormalizedOffset(hit.node, hit.offset) : null;
         webkit.messageHandlers.textSelected.postMessage({
             text,
             sentence,
+            prevSentences,
+            nextSentences,
             rect: this.getSelectionRect(x, y),
             normalizedOffset,
             clozeOffset

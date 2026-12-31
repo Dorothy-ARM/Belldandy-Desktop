@@ -42,6 +42,8 @@
     ZoomOut,
   } from "@lucide/svelte";
   import Popup from "./Popup.svelte";
+  import AdvancedMineDialog, { type AudioOption } from "./AdvancedMineDialog.svelte";
+  import { recordLookupHistory } from "./lookupHistory.svelte";
   import ZoomableImage from "./ZoomableImage.svelte";
   import BookSearch from "./BookSearch.svelte";
   import HighlightList from "./HighlightList.svelte";
@@ -516,6 +518,8 @@
     sasayakiCue: SasayakiMatch | null;
     sasayakiCueOffset: number | null;
     sentence: string;
+    prevSentences: string[];
+    nextSentences: string[];
     clozeOffset: number | null;
   };
 
@@ -524,6 +528,7 @@
   let popups = $state<PopupInstance[]>([]);
   let popupViews = $state<Popup[]>([]);
   let popupAnki = $state<PopupAnkiConfig | null>(null);
+  let advancedMine = $state<AdvancedMineDialog>();
   const hider = cursorExitHider(closePopups);
 
   function postToFrame(message: unknown) {
@@ -601,6 +606,8 @@
     sentence: string = "",
     offset: number | null = null,
     chapterIndex: number = index,
+    prevSentences: string[] = [],
+    nextSentences: string[] = [],
   ) {
     hider.cancel();
     const seq = ++lookupSeq;
@@ -610,6 +617,7 @@
     ]);
     if (seq !== lookupSeq || !response.entries.length) return;
     popupAnki = anki;
+    recordLookupHistory(contentLanguage, response.entries[0].matched || text, response.entries[0], "reader");
     let placement = popups[0]?.placement ?? { left: 0, top: 0, width: 0, height: 0 };
     let anchor = popups[0]?.anchor ?? null;
     let anchorVertical = popups[0]?.anchorVertical ?? vertical;
@@ -641,6 +649,8 @@
         sasayakiCue: cue,
         sasayakiCueOffset: cue && normalizedOffset !== null ? normalizedOffset - cue.start : null,
         sentence,
+        prevSentences,
+        nextSentences,
         clozeOffset: offset,
       },
     ];
@@ -688,6 +698,8 @@
         sasayakiCue: null,
         sasayakiCueOffset: null,
         sentence: sentence ?? popups[index].sentence,
+        prevSentences: sentence !== null ? [] : popups[index].prevSentences,
+        nextSentences: sentence !== null ? [] : popups[index].nextSentences,
         clozeOffset: sentence !== null ? offset : popups[index].clozeOffset,
       },
     ];
@@ -725,6 +737,37 @@
       slotIndex: Number(content.slotIndex) || 0,
     };
     return () => invoke<boolean>("anki_mine", request);
+  }
+
+  function openAdvancedMine(
+    content: MineContent,
+    audioOptions: AudioOption[],
+    popup: PopupInstance,
+    profile: ProfileId,
+  ): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (!advancedMine) {
+        resolve(false);
+        return;
+      }
+      advancedMine.open({
+        profile,
+        content,
+        audioOptions,
+        sentence: popup.sentence,
+        prevSentences: popup.prevSentences,
+        nextSentences: popup.nextSentences,
+        clozeOffset: popup.clozeOffset,
+        documentTitle: title,
+        bookId: id,
+        sasayakiCue: popup.sasayakiCue?.id ?? null,
+        sasayakiCueText: popup.sasayakiCue?.text ?? null,
+        sasayakiCueOffset: popup.sasayakiCueOffset,
+        sasayakiAudioFormat: sasayakiConfig.sasayakiAudioFormat,
+        slotIndex: Number(content.slotIndex) || 0,
+        onComplete: resolve,
+      });
+    });
   }
 
   function checkDuplicates(fields: Record<string, string>, profile: ProfileId): Promise<boolean[]> {
@@ -1513,7 +1556,16 @@
     if (sourceKey !== frames[frames.length - 1]?.key) return;
     switch (m?.hoshi) {
       case "selected":
-        pressLookup = openLookup(m.text, m.rect, m.normalizedOffset, m.sentence, m.clozeOffset, m.spine ?? index);
+        pressLookup = openLookup(
+          m.text,
+          m.rect,
+          m.normalizedOffset,
+          m.sentence,
+          m.clozeOffset,
+          m.spine ?? index,
+          Array.isArray(m.prevSentences) ? m.prevSentences : [],
+          Array.isArray(m.nextSentences) ? m.nextSentences : [],
+        );
         break;
       case "lookup-miss":
         closePopups();
@@ -2419,10 +2471,13 @@
       onClose={() => closePopups(i)}
       onHover={(over) => hider.hover(over ? i : -1)}
       onMine={(content, profile) => prepareMine(content, popup, profile)}
+      onAdvancedMine={(content, audioOptions, profile) => openAdvancedMine(content, audioOptions, popup, profile)}
       onDuplicateCheck={checkDuplicates}
       onShowNotes={showNotes}
     />
   {/each}
+
+  <AdvancedMineDialog bind:this={advancedMine} />
 
   {#each ["left", "right"] as side}
     {@const panel = side === "left" ? leftPanel : rightPanel}

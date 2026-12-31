@@ -96,6 +96,10 @@ function updateSlotTitle(slot) {
         slot.title = state === 'error' ? popupLabels.audioError : popupLabels.play;
         return;
     }
+    if (kind === 'mine-edit') {
+        slot.title = popupLabels.advancedMine || popupLabels.mine;
+        return;
+    }
     const label = kind === 'note' ? popupLabels.note
         : state === 'error' ? popupLabels.checkError
         : state === 'duplicate' ? popupLabels.duplicate : popupLabels.mine;
@@ -910,7 +914,7 @@ function getFrequencyHarmonicRank(frequencies) {
     return String(Math.floor(values.length / sumOfReciprocals));
 }
 
-async function mineEntry(expression, reading, frequencies, pitches, rules, matched, entryIndex, popupSelectionText, slotIndex) {
+async function buildMinePayload(expression, reading, frequencies, pitches, rules, matched, entryIndex, popupSelectionText, slotIndex, skipAudio = false) {
     const idx = entryIndex || 0;
     const generation = renderGeneration;
     const profile = window.hoshiContentLanguage || 'ja';
@@ -933,14 +937,14 @@ async function mineEntry(expression, reading, frequencies, pitches, rules, match
         ? popupSelectionText
         : selectedSense;
     
-    if (!cache[idx] && window.audioSources?.length && window.needsAudio) {
+    if (!skipAudio && !cache[idx] && window.audioSources?.length && window.needsAudio) {
         cache[idx] = await fetchAudioUrl(expression, reading || expression, profile);
     }
     if (generation !== renderGeneration) {
-        return false;
+        return null;
     }
     const audio = cache[idx] || '';
-    return await webkit.messageHandlers.mineEntry.postMessage({
+    return {
         profile,
         expression,
         reading,
@@ -961,7 +965,13 @@ async function mineEntry(expression, reading, frequencies, pitches, rules, match
         slotIndex: String(slotIndex),
         selectedDictionary,
         dictionaryMedia: JSON.stringify([...dictionaryMedia.values()])
-    });
+    };
+}
+
+async function mineEntry(expression, reading, frequencies, pitches, rules, matched, entryIndex, popupSelectionText, slotIndex) {
+    const payload = await buildMinePayload(expression, reading, frequencies, pitches, rules, matched, entryIndex, popupSelectionText, slotIndex);
+    if (!payload) return false;
+    return await webkit.messageHandlers.mineEntry.postMessage(payload);
 }
 
 function renderStructuredContent(parent, node, language = null, dictName = null, exporting = false) {
@@ -1720,6 +1730,38 @@ async function mineEntryAtIndex(entryIndex, slotIndex) {
     if (generation === renderGeneration) { await checkDuplicates(entryIndex); }
 }
 
+async function advancedMineEntryAtIndex(entryIndex, slotIndex = 0) {
+    const entry = window.lookupEntries?.[entryIndex];
+    if (!entry || !webkit.messageHandlers.advancedMineEntry) { return; }
+    const { expression, reading, frequencies, pitches, rules, matched } = entry;
+    const selectionText = window.getSelection()?.toString() || '';
+    const generation = renderGeneration;
+    const [payload, rawAudioList] = await Promise.all([
+        buildMinePayload(expression, reading, frequencies, pitches, rules, matched, entryIndex, selectionText, slotIndex, true),
+        window.audioSources?.length ? fetchAudioList(entryIndex).catch(() => []) : Promise.resolve([]),
+    ]);
+    if (!payload || generation !== renderGeneration) { return; }
+    const counts = {};
+    const audioOptions = (rawAudioList || [])
+        .filter((item) => item && item.url)
+        .map((item) => {
+            const source = item.sourceName === 'Local' ? popupLabels.local : item.sourceName || popupLabels.audio;
+            const base = item.name ? `${source}: ${item.name}` : source;
+            counts[base] = (counts[base] || 0) + 1;
+            const name = counts[base] > 1 ? `${base} (${counts[base]})` : base;
+            return { name, url: item.url };
+        });
+    if (!payload.audio && audioOptions.length > 0) {
+        payload.audio = audioUrls[entryIndex] || audioOptions[0].url;
+    }
+    const ok = await webkit.messageHandlers.advancedMineEntry
+        .postMessage({ content: payload, audioOptions })
+        .catch(() => false);
+    if (ok && generation === renderGeneration) {
+        await checkDuplicates(entryIndex);
+    }
+}
+
 let navigationIndex = null;
 
 function focusEntry() {
@@ -1805,6 +1847,9 @@ function createEntryHeader(entry, idx) {
             wrapper.appendChild(mineSlot);
             buttonsContainer.appendChild(wrapper);
         }
+    }
+    if (window.cardFormatCount > 0) {
+        buttonsContainer.appendChild(createButtonSlot('mine-edit', idx, 0, true));
     }
     checkDuplicates(idx);
     

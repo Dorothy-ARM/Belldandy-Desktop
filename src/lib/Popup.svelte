@@ -49,6 +49,7 @@
     onClose,
     onHover,
     onMine,
+    onAdvancedMine,
     onDuplicateCheck,
     onShowNotes,
   }: {
@@ -90,6 +91,11 @@
       rect: SelectionRect | null,
     ) => Promise<number | null>;
     onMine: (content: MineContent, profile: ProfileId) => () => Promise<boolean>;
+    onAdvancedMine?: (
+      content: MineContent,
+      audioOptions: { name: string; url: string }[],
+      profile: ProfileId,
+    ) => Promise<boolean>;
     onDuplicateCheck: (fields: Record<string, string>, profile: ProfileId) => Promise<boolean[]>;
     onShowNotes: (fields: Record<string, string>, profile: ProfileId) => void;
   } = $props();
@@ -127,6 +133,7 @@
         play: t("播放发音（右键选择音源）", "Play audio (right-click for sources)"),
         audioError: t("无法播放发音", "Could not play audio"),
         mine: t("添加到 Anki", "Add to Anki"),
+        advancedMine: t("高级制卡（加前后句与编辑字段）", "Advanced Mine (prev/next sentence & edit)"),
         duplicate: t("Anki 中已有此笔记", "Note already in Anki"),
         checkError: t("Anki 查重失败", "Anki duplicate check failed"),
         note: t("在 Anki 中查看笔记", "View note in Anki"),
@@ -234,6 +241,18 @@
         ankiQueue.enqueue(ankiOwner, mine, true).then(
           (result) => send({ hoshi: "mine-result", id: m.id, result }),
           (error) => send({ hoshi: "mine-result", id: m.id, error: String(error) }),
+        );
+        break;
+      }
+      case "mine-advanced": {
+        const profile = m.content?.profile ?? contentLanguage;
+        if ((profile !== "ja" && profile !== "en") || !onAdvancedMine) {
+          send({ hoshi: "mine-advanced-result", id: m.id, result: false });
+          return;
+        }
+        onAdvancedMine(m.content, m.audioOptions || [], profile).then(
+          (result) => send({ hoshi: "mine-advanced-result", id: m.id, result }),
+          () => send({ hoshi: "mine-advanced-result", id: m.id, result: false }),
         );
         break;
       }

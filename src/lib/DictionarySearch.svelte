@@ -1,9 +1,16 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
-  import { ClipboardPaste, Search } from "@lucide/svelte";
+  import { BookOpen, ClipboardPaste, Clock, Search, Trash2, X } from "@lucide/svelte";
   import Popup from "./Popup.svelte";
   import PageHeader from "./PageHeader.svelte";
+  import AdvancedMineDialog, { type AudioOption } from "./AdvancedMineDialog.svelte";
+  import {
+    clearLookupHistory,
+    lookupHistory,
+    recordLookupHistory,
+    removeLookupHistory,
+  } from "./lookupHistory.svelte";
   import { dictConfig, frequencySortDictionary, saveDictConfig } from "./dictConfig.svelte";
   import { t } from "./i18n.svelte";
   import { type ProfileId, activeProfile, switchProfile } from "./profile.svelte";
@@ -45,10 +52,27 @@
   let paneEl = $state<HTMLDivElement | null>(null);
   let paneView = $state<Popup>();
   let popupViews = $state<Popup[]>([]);
+  let advancedMine = $state<AdvancedMineDialog>();
+  let showHistory = $state(false);
   let lookupSeq = 0;
   let composing = false;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   const hider = cursorExitHider(closePopups);
+
+  const profileHistory = $derived(
+    lookupHistory.items.filter((item) => item.profile === activeProfile.id),
+  );
+
+  function formatHistoryTime(ts: number): string {
+    const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diffSec < 60) return t("刚刚", "Just now");
+    if (diffSec < 3600) return t(`${Math.floor(diffSec / 60)} 分钟前`, `${Math.floor(diffSec / 60)}m ago`);
+    const d = new Date(ts);
+    const now = new Date();
+    const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    if (d.toDateString() === now.toDateString()) return t(`今天 ${hhmm}`, `Today ${hhmm}`);
+    return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${hhmm}`;
+  }
 
   function lookup(text: string): Promise<LookupResponse> {
     return invoke<LookupResponse>("lookup", {
@@ -106,11 +130,15 @@
       invoke<PopupAnkiConfig>("anki_config", { profile }),
     ]);
     if (seq !== lookupSeq) return;
+    showHistory = false;
     popupAnki = anki;
     resultProfile = profile;
     searchText = trimmed;
     entries = response.entries;
     styles = response.styles;
+    if (response.entries.length > 0) {
+      recordLookupHistory(profile, trimmed, response.entries[0], "dictionary");
+    }
   }
 
   function scheduleLookup(targetText: string, immediate = false) {
@@ -217,6 +245,37 @@
     return () => invoke<boolean>("anki_mine", request);
   }
 
+  function openAdvancedMine(
+    content: MineContent,
+    audioOptions: AudioOption[],
+    profile: ProfileId,
+    sentence: string,
+    offset: number | null,
+  ): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (!advancedMine) {
+        resolve(false);
+        return;
+      }
+      advancedMine.open({
+        profile,
+        content,
+        audioOptions,
+        sentence,
+        prevSentences: [],
+        nextSentences: [],
+        clozeOffset: offset,
+        documentTitle: null,
+        bookId: null,
+        sasayakiCue: null,
+        sasayakiCueText: null,
+        sasayakiCueOffset: null,
+        slotIndex: Number(content.slotIndex) || 0,
+        onComplete: resolve,
+      });
+    });
+  }
+
   function checkDuplicates(fields: Record<string, string>, profile: ProfileId): Promise<boolean[]> {
     return invoke<boolean[]>("anki_check_duplicates", { fields, profile });
   }
@@ -251,6 +310,7 @@
   );
 
   function onPopupHotkey(key: string, repeat = false) {
+    if (!searchText || showHistory) return;
     const view = popups.length ? popupViews[popups.length - 1] : paneView;
     if (key === hotkeyConfig.previousEntry || key === hotkeyConfig.nextEntry) {
       view?.entryAction(key === hotkeyConfig.previousEntry ? "previous" : "next");
@@ -366,6 +426,20 @@
       />
     </label>
     <button
+      class="btn btn-sm btn-square {showHistory ? 'btn-neutral btn-active' : 'btn-ghost'}"
+      title={t("查词历史", "Lookup History")}
+      onclick={() => {
+        showHistory = !showHistory;
+        if (showHistory) {
+          cancelDebounce();
+          lookupSeq++;
+          popups = [];
+        }
+      }}
+    >
+      <Clock class="size-4" />
+    </button>
+    <button
       class="btn btn-sm btn-square {dictConfig.clipboardMonitor ? 'btn-neutral btn-active' : 'btn-ghost'}"
       title={t("剪贴板监听", "Clipboard Monitor")}
       onclick={() => {
@@ -377,37 +451,119 @@
     </button>
   </PageHeader>
 
-  <div class="min-h-0 flex-1" bind:this={paneEl}>
-    <Popup
-      contentLanguage={resultProfile}
-      bind:this={paneView}
-      {entries}
-      {styles}
-      fonts={importedFonts}
-      anki={popupAnki}
-      dict={dictConfig}
-      scale={readerConfig.popupScale}
-      actionBar={false}
-      scanModifier={hotkeyConfig.scanModifier}
-      scanDelay={hotkeyConfig.scanDelay}
-      clickLookup={hotkeyConfig.clickLookup}
-      readerHotkeys={popupHotkeys}
-      onReaderHotkey={onPopupHotkey}
-      disableTransparency
-      fill
-      hasChild={popups.length > 0}
-      {searchText}
-      searchTextSize={dictConfig.searchTextSize}
-      onRedirect={paneRedirect}
-      onKanjiRedirect={redirectKanji}
-      onSelected={(text, sentence, offset, rect) => openPopup(-1, text, sentence, offset, rect)}
-      onPress={() => closePopups()}
-      onClose={clearResults}
-      onHover={() => hider.hover(-1)}
-      onMine={(content, profile) => prepareMine(content, profile, searchText, clozeOffset)}
-      onDuplicateCheck={checkDuplicates}
-      onShowNotes={showNotes}
-    />
+  <div class="relative min-h-0 flex-1" bind:this={paneEl}>
+    {#if !searchText || showHistory}
+      <div class="absolute inset-0 z-10 flex flex-col overflow-y-auto bg-base-100 px-5 py-4">
+        <div class="mx-auto flex w-full max-w-3xl flex-col gap-3">
+          <div class="flex items-center justify-between">
+            <div class="flex items-center gap-2 text-xs font-medium tracking-wide text-base-content/60 uppercase">
+              <Clock class="size-3.5" />
+              <span>
+                {activeProfile.id === "en"
+                  ? t("英语查词历史", "English Lookup History")
+                  : t("日语查词历史", "Japanese Lookup History")}
+              </span>
+              {#if profileHistory.length > 0}
+                <span class="badge badge-xs badge-ghost tabular-nums">{profileHistory.length}</span>
+              {/if}
+            </div>
+            {#if profileHistory.length > 0}
+              <button
+                class="btn btn-ghost btn-xs gap-1 text-base-content/60 hover:text-error"
+                onclick={() => clearLookupHistory(activeProfile.id)}
+              >
+                <Trash2 class="size-3.5" />
+                {t("清空", "Clear")}
+              </button>
+            {/if}
+          </div>
+
+          {#if profileHistory.length === 0}
+            <div class="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-base-300 py-14 text-base-content/45">
+              <Search class="size-7 opacity-60" />
+              <p class="text-sm">{t("暂无查词记录，在上方输入词汇或在阅读时划词即可自动记录", "No lookups yet. Type a word above or look up words while reading.")}</p>
+            </div>
+          {:else}
+            <div class="card overflow-hidden border border-base-300 bg-base-100">
+              <ul class="divide-y divide-base-200">
+                {#each profileHistory as item (item.id)}
+                  <li class="group flex items-center gap-3 px-3.5 py-2.5 transition-colors hover:bg-base-200/60">
+                    <button
+                      class="flex min-w-0 flex-1 items-baseline gap-2.5 text-left"
+                      onclick={() => {
+                        query = item.query;
+                        showHistory = false;
+                        scheduleLookup(item.query, true);
+                      }}
+                    >
+                      <span class="truncate text-base font-medium text-base-content">{item.expression}</span>
+                      {#if item.reading}
+                        <span class="truncate text-xs text-base-content/60">{item.reading}</span>
+                      {/if}
+                      {#if item.query !== item.expression}
+                        <span class="hidden truncate text-xs text-base-content/45 sm:inline">({item.query})</span>
+                      {/if}
+                    </button>
+                    <span class="inline-flex shrink-0 items-center gap-1 rounded bg-base-200 px-1.5 py-0.5 text-[10px] text-base-content/60">
+                      {#if item.source === "reader"}
+                        <BookOpen class="size-2.5" />
+                        {t("阅读", "Book")}
+                      {:else}
+                        <Search class="size-2.5" />
+                        {t("词典", "Dict")}
+                      {/if}
+                    </span>
+                    <span class="w-20 shrink-0 text-right text-[11px] text-base-content/45 tabular-nums">
+                      {formatHistoryTime(item.timestamp)}
+                    </span>
+                    <button
+                      class="btn btn-ghost btn-xs btn-square opacity-0 transition-opacity group-hover:opacity-100"
+                      title={t("删除记录", "Remove")}
+                      onclick={() => removeLookupHistory(item.id)}
+                    >
+                      <X class="size-3.5" />
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/if}
+        </div>
+      </div>
+    {/if}
+    <div class="h-full w-full" class:invisible={!searchText || showHistory}>
+      <Popup
+        contentLanguage={resultProfile}
+        bind:this={paneView}
+        {entries}
+        {styles}
+        fonts={importedFonts}
+        anki={popupAnki}
+        dict={dictConfig}
+        scale={readerConfig.popupScale}
+        actionBar={false}
+        scanModifier={hotkeyConfig.scanModifier}
+        scanDelay={hotkeyConfig.scanDelay}
+        clickLookup={hotkeyConfig.clickLookup}
+        readerHotkeys={popupHotkeys}
+        onReaderHotkey={onPopupHotkey}
+        disableTransparency
+        fill
+        hasChild={popups.length > 0}
+        {searchText}
+        searchTextSize={dictConfig.searchTextSize}
+        onRedirect={paneRedirect}
+        onKanjiRedirect={redirectKanji}
+        onSelected={(text, sentence, offset, rect) => openPopup(-1, text, sentence, offset, rect)}
+        onPress={() => closePopups()}
+        onClose={clearResults}
+        onHover={() => hider.hover(-1)}
+        onMine={(content, profile) => prepareMine(content, profile, searchText, clozeOffset)}
+        onAdvancedMine={(content, audioOptions, profile) => openAdvancedMine(content, audioOptions, profile, searchText, clozeOffset)}
+        onDuplicateCheck={checkDuplicates}
+        onShowNotes={showNotes}
+      />
+    </div>
   </div>
 </div>
 
@@ -438,7 +594,10 @@
     onClose={() => closePopups(i)}
     onHover={(over) => hider.hover(over ? i : -1)}
     onMine={(content, profile) => prepareMine(content, profile, popup.sentence, popup.clozeOffset)}
+    onAdvancedMine={(content, audioOptions, profile) => openAdvancedMine(content, audioOptions, profile, popup.sentence, popup.clozeOffset)}
     onDuplicateCheck={checkDuplicates}
     onShowNotes={showNotes}
   />
 {/each}
+
+<AdvancedMineDialog bind:this={advancedMine} />

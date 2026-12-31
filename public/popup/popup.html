@@ -49,6 +49,10 @@
         -webkit-mask-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.34-4.34"/></svg>');
         mask-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.34-4.34"/></svg>');
       }
+      .button-slot[data-kind="mine-edit"]::after {
+        -webkit-mask-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></svg>');
+        mask-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></svg>');
+      }
       .button-slot[data-kind="audio"]::after {
         -webkit-mask-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298zM16 9a5 5 0 0 1 0 6m3.364 3.364a9 9 0 0 0 0-12.728"/></svg>');
         mask-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298zM16 9a5 5 0 0 1 0 6m3.364 3.364a9 9 0 0 0 0-12.728"/></svg>');
@@ -363,6 +367,7 @@
           },
           duplicateCheck: { postMessage: (fields) => bridgeCall("dupecheck", { fields }) },
           mineEntry: { postMessage: (content) => bridgeCall("mine", { content }) },
+          advancedMineEntry: { postMessage: (payload) => bridgeCall("mine-advanced", payload) },
           showNotes: { postMessage: (fields) => parent.postMessage({ hoshi: "show-notes", fields }, "*") },
           lookupRedirect: { postMessage: (query) => redirectWithHistory(query) },
           kanjiRedirect: { postMessage: (character) => kanjiRedirectWithHistory(character) },
@@ -657,6 +662,7 @@
           reply.resolve({ count: m.count, entries: m.entries, styles: m.styles });
         } else if (
           m?.hoshi === "mine-result" ||
+          m?.hoshi === "mine-advanced-result" ||
           m?.hoshi === "dupecheck-result" ||
           m?.hoshi === "kanji-result"
         ) {
@@ -690,6 +696,7 @@
         const slotIndex = Number(slot.dataset.slotIndex);
         if (slot.dataset.kind === "audio") playEntryAudio(entryIndex);
         else if (slot.dataset.kind === "note") showNotesAtIndex(entryIndex, slotIndex);
+        else if (slot.dataset.kind === "mine-edit" || e.shiftKey) advancedMineEntryAtIndex(entryIndex, Number.isNaN(slotIndex) ? 0 : slotIndex);
         else mineEntryAtIndex(entryIndex, slotIndex);
       });
 

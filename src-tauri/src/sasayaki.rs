@@ -639,12 +639,18 @@ fn expand_cue(data: &SasayakiMatchData, cue: &SasayakiMatch, sentence: &str) -> 
     let mut start = index;
     let mut end = index;
     let filtered_sentence = library::filtered(sentence);
-    while start > 0 && filtered_sentence.contains(&library::filtered(&cues[start - 1].text)) {
+    while start > 0 {
+        let prev = library::filtered(&cues[start - 1].text);
+        if prev.is_empty() || !filtered_sentence.contains(&prev) {
+            break;
+        }
         start -= 1;
     }
-    while end + 1 < cues.len()
-        && filtered_sentence.contains(&library::filtered(&cues[end + 1].text))
-    {
+    while end + 1 < cues.len() {
+        let next = library::filtered(&cues[end + 1].text);
+        if next.is_empty() || !filtered_sentence.contains(&next) {
+            break;
+        }
         end += 1;
     }
     (cues[start].start_time, cues[end].end_time)

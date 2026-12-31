@@ -384,6 +384,10 @@ pub struct MiningContext {
     pub sasayaki_cue_offset: Option<usize>,
     #[serde(default)]
     pub sasayaki_audio_format: SasayakiAudioFormat,
+    #[serde(default)]
+    pub field_overrides: Option<HashMap<String, String>>,
+    #[serde(default)]
+    pub tags_override: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1119,6 +1123,24 @@ pub async fn anki_mine(
         fields.insert(field.clone(), value);
     }
 
+    if let Some(overrides) = &context.field_overrides {
+        let valid_fields: Option<HashSet<&str>> = note_type(&config, format)
+            .map(|nt| nt.fields.iter().map(String::as_str).collect());
+        for (field, value) in overrides {
+            let allowed = valid_fields
+                .as_ref()
+                .is_none_or(|set| set.contains(field.as_str()));
+            if allowed
+                && !audio_fields.contains(field)
+                && !sasayaki_audio_fields.contains(field)
+                && !sasayaki_cue_audio_fields.contains(field)
+                && !picture_fields.contains(field)
+            {
+                fields.insert(field.clone(), value.clone());
+            }
+        }
+    }
+
     let existing = if config.duplicate_behavior == DuplicateBehavior::Overwrite {
         find_existing_note(&config, format, &deck, &model, &fields).await?
     } else {
@@ -1282,13 +1304,23 @@ pub async fn anki_mine(
             .flatten()
             .filter_map(Value::as_str)
             .collect();
-        fields.retain(|field, value| !value.is_empty() || media_fields.contains(field.as_str()));
+        let explicit_overrides: HashSet<&str> = context
+            .field_overrides
+            .as_ref()
+            .map(|map| map.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        fields.retain(|field, value| {
+            !value.is_empty()
+                || media_fields.contains(field.as_str())
+                || explicit_overrides.contains(field.as_str())
+        });
     }
 
     note["fields"] = json!(fields);
 
+    let tags_template = context.tags_override.as_deref().unwrap_or(&format.tags);
     let tags: Vec<String> = RE_HANDLEBAR
-        .replace_all(&format.tags, |caps: &Captures| {
+        .replace_all(tags_template, |caps: &Captures| {
             handlebar_to_value(
                 &app,
                 &config,
