@@ -395,18 +395,18 @@ pub fn save_sasayaki_playback(playback: &SasayakiPlayback, root: &Path) -> Resul
 
 pub fn save_playback(playback: &mut SasayakiPlayback, root: &Path) -> Result<bool, String> {
     let stored = load_sasayaki_playback(root);
-    let changed = stored.as_ref().is_none_or(|stored| {
+    let sync_changed = stored.as_ref().is_none_or(|stored| {
         stored.last_position != playback.last_position
             || stored.delay != playback.delay
             || stored.rate != playback.rate
     });
-    playback.modified = if changed {
+    playback.modified = if sync_changed {
         Some(library::now_ms())
     } else {
         stored.and_then(|stored| stored.modified)
     };
     save_sasayaki_playback(playback, root)?;
-    Ok(changed)
+    Ok(sync_changed)
 }
 
 #[tauri::command(async)]
@@ -627,6 +627,9 @@ fn audio_response(
 }
 
 fn expand_cue(data: &SasayakiMatchData, cue: &SasayakiMatch, sentence: &str) -> (f64, f64) {
+    const MAX_GAP_SECS: f64 = 15.0;
+    const MAX_SPAN_SECS: f64 = 45.0;
+
     let cues: Vec<&SasayakiMatch> = data
         .matches
         .iter()
@@ -636,24 +639,75 @@ fn expand_cue(data: &SasayakiMatchData, cue: &SasayakiMatch, sentence: &str) -> 
         return (cue.start_time, cue.end_time);
     };
 
-    let mut start = index;
-    let mut end = index;
     let filtered_sentence = library::filtered(sentence);
-    while start > 0 {
-        let prev = library::filtered(&cues[start - 1].text);
-        if prev.is_empty() || !filtered_sentence.contains(&prev) {
-            break;
-        }
-        start -= 1;
+    let anchor = library::filtered(&cue.text);
+    if filtered_sentence.is_empty() || anchor.is_empty() {
+        return (cue.start_time, cue.end_time);
     }
-    while end + 1 < cues.len() {
-        let next = library::filtered(&cues[end + 1].text);
-        if next.is_empty() || !filtered_sentence.contains(&next) {
-            break;
+
+    // Try every occurrence of the anchor cue inside the normalized sentence (handles repeated
+    // short anchor cues like "はい。はい。"), picking the placement with maximum matched coverage.
+    let mut best: Option<(usize, usize, usize)> = None; // (covered_bytes, start_idx, end_idx)
+    for (anchor_pos, _) in filtered_sentence.match_indices(&anchor) {
+        let mut prefix_end = anchor_pos;
+        let mut suffix_start = anchor_pos + anchor.len();
+        let mut start = index;
+        let mut end = index;
+        let mut covered = anchor.len();
+
+        while start > 0 && prefix_end > 0 {
+            let candidate = cues[start - 1];
+            let gap = cues[start].start_time - candidate.end_time;
+            if gap > MAX_GAP_SECS || (cues[end].end_time - candidate.start_time) > MAX_SPAN_SECS {
+                break;
+            }
+            let prev = library::filtered(&candidate.text);
+            if prev.is_empty() {
+                break;
+            }
+            let remaining_prefix = &filtered_sentence[..prefix_end];
+            let Some(pos) = remaining_prefix.rfind(&prev) else {
+                break;
+            };
+            if prefix_end.saturating_sub(pos + prev.len()) > 6 {
+                break;
+            }
+            prefix_end = pos;
+            covered += prev.len();
+            start -= 1;
         }
-        end += 1;
+
+        while end + 1 < cues.len() && suffix_start < filtered_sentence.len() {
+            let candidate = cues[end + 1];
+            let gap = candidate.start_time - cues[end].end_time;
+            if gap > MAX_GAP_SECS || (candidate.end_time - cues[start].start_time) > MAX_SPAN_SECS {
+                break;
+            }
+            let next = library::filtered(&candidate.text);
+            if next.is_empty() {
+                break;
+            }
+            let remaining_suffix = &filtered_sentence[suffix_start..];
+            let Some(rel_pos) = remaining_suffix.find(&next) else {
+                break;
+            };
+            if rel_pos > 6 {
+                break;
+            }
+            suffix_start += rel_pos + next.len();
+            covered += next.len();
+            end += 1;
+        }
+
+        if best.is_none_or(|(best_cov, _, _)| covered > best_cov) {
+            best = Some((covered, start, end));
+        }
     }
-    (cues[start].start_time, cues[end].end_time)
+
+    match best {
+        Some((_, start, end)) => (cues[start].start_time, cues[end].end_time),
+        None => (cue.start_time, cue.end_time),
+    }
 }
 
 pub fn cue_sentence_audio(
@@ -949,5 +1003,24 @@ mod tests {
         let (text, ends, _) = flatten("<p>Mr. Lee saw Dr. Wu, e.g. at 3.14. He left. 次の文。終わり。</p>");
         let stops: Vec<_> = text.into_iter().zip(ends).filter_map(|(c, end)| end.then_some(c)).collect();
         assert_eq!(stops, ['4', 't', '文', 'り']);
+    }
+
+    #[test]
+    fn expand_cue_matches_in_order_without_swallowing_repeated_short_lines() {
+        let data: SasayakiMatchData = serde_json::from_value(serde_json::json!({
+            "unmatched": 0,
+            "matches": [
+                {"id":"0","startTime":1.0,"endTime":2.0,"text":"はい。","chapterIndex":0,"start":0,"length":2},
+                {"id":"1","startTime":3.0,"endTime":4.0,"text":"はい。","chapterIndex":0,"start":2,"length":2},
+                {"id":"2","startTime":5.0,"endTime":7.0,"text":"商品は持ってきてある。","chapterIndex":0,"start":4,"length":10},
+                {"id":"3","startTime":7.5,"endTime":9.0,"text":"時間を割いてもらえまいか？","chapterIndex":0,"start":14,"length":12}
+            ]
+        })).unwrap();
+        // Expanding cue 2 with only cue 1 ("はい。") prepended must NOT swallow cue 0 ("はい。") too!
+        let (s, e) = expand_cue(&data, &data.matches[2], "はい。商品は持ってきてある。時間を割いてもらえまいか？");
+        assert_eq!((s, e), (3.0, 9.0));
+        // Expanding cue 1 ("はい。") with cue 0 ("はい。") prepended must match BOTH cues!
+        let (s2, e2) = expand_cue(&data, &data.matches[1], "はい。はい。");
+        assert_eq!((s2, e2), (1.0, 4.0));
     }
 }

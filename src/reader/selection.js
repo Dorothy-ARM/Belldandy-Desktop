@@ -215,15 +215,21 @@ window.hoshiSelection = {
             if (offset < 0 || offset >= text.length) {
                 continue;
             }
+            const code = text.charCodeAt(offset);
+            // Adjust low surrogate back to its high surrogate start
+            const start = (code >= 0xdc00 && code <= 0xdfff && offset > 0) ? offset - 1 : offset;
+            const cp = text.codePointAt(start);
+            const step = cp > 0xffff ? 2 : 1;
+            const ch = String.fromCodePoint(cp);
             
             const charRange = document.createRange();
-            charRange.setStart(node, offset);
-            charRange.setEnd(node, offset + 1);
+            charRange.setStart(node, start);
+            charRange.setEnd(node, Math.min(text.length, start + step));
             if (this.inCharRange(charRange, x, y)) {
-                if (this.isScanBoundary(text[offset])) {
+                if (this.isScanBoundary(ch)) {
                     return null;
                 }
-                return { node, offset };
+                return { node, offset: start };
             }
         }
         
@@ -531,18 +537,18 @@ window.hoshiSelection = {
 
     isLeafTextBlock(el) {
         if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
-        const tag = el.tagName;
-        if (!/^(P|LI|BLOCKQUOTE|DIV|H1|H2|H3|H4|H5|H6)$/.test(tag)) return false;
+        const tag = (el.localName || el.tagName || '').toLowerCase();
+        if (!/^(p|li|blockquote|div|h1|h2|h3|h4|h5|h6)$/.test(tag)) return false;
         if (el.closest('rt, rp, script, style, noscript')) return false;
         return !el.querySelector('p, li, blockquote, h1, h2, h3, h4, h5, h6, div');
     },
 
     adjacentLeafBlocks(para, direction, maxBlocks = 6) {
-        const boundary = para.closest('[data-chapter], section, article') || document.body;
+        const boundary = para.closest('hoshi-section, [data-chapter], section, article') || document.body;
         const found = [];
         let cur = para;
         let steps = 0;
-        const MAX_STEPS = 80;
+        const MAX_STEPS = 120;
         while (cur && cur !== boundary && found.length < maxBlocks && steps < MAX_STEPS) {
             steps++;
             const sibling = direction < 0 ? cur.previousElementSibling : cur.nextElementSibling;
@@ -556,7 +562,10 @@ window.hoshiSelection = {
                 const el = stack.pop();
                 if (!el || el.nodeType !== Node.ELEMENT_NODE) continue;
                 if (this.isLeafTextBlock(el)) {
-                    found.push(el);
+                    // Skip blank spacer paragraphs like <p><br/></p> so they never starve context
+                    if ((el.textContent || '').trim().length > 0) {
+                        found.push(el);
+                    }
                     continue;
                 }
                 const children = el.children;
@@ -586,11 +595,16 @@ window.hoshiSelection = {
         const curSentences = this.splitSentencesWithOffsets(paraText, isEnglish);
         let curIdx = -1;
         if (hitOffset >= 0) {
-            curIdx = curSentences.findIndex((s) => hitOffset >= s.start && hitOffset <= s.end);
+            // Use exclusive end [start, end) so clicking the first character of a sentence
+            // right after a period matches that sentence rather than the previous one.
+            curIdx = curSentences.findIndex((s) => hitOffset >= s.start && hitOffset < s.end);
+            if (curIdx < 0) {
+                curIdx = curSentences.findIndex((s) => hitOffset >= s.start && hitOffset <= s.end);
+            }
         }
         if (curIdx < 0) {
             const needle = currentSentence.replace(/\s+/g, isEnglish ? ' ' : '').trim();
-            curIdx = curSentences.findIndex((s) => s.text === needle);
+            curIdx = curSentences.findIndex((s) => s.text === needle || s.text.includes(needle));
         }
         if (curIdx < 0) {
             return { prevSentences: [], nextSentences: [] };
@@ -671,12 +685,14 @@ window.hoshiSelection = {
             const start = offset;
             
             while (offset < content.length && text.length < maxLength) {
-                const char = content[offset];
+                const cp = content.codePointAt(offset);
+                const step = cp > 0xffff ? 2 : 1;
+                const char = String.fromCodePoint(cp);
                 if (this.isScanBoundary(char)) {
                     break;
                 }
                 text += char;
-                offset++;
+                offset += step;
             }
             
             if (offset > start) {

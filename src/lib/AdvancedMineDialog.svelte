@@ -37,9 +37,13 @@
     Volume2,
     X,
   } from "@lucide/svelte";
+  import { onDestroy } from "svelte";
+  import { ankiQueue } from "./ankiQueue";
   import { dictConfig } from "./dictConfig.svelte";
   import { t } from "./i18n.svelte";
   import type { AnkiCardFormat, AnkiSettings } from "./types";
+
+  const advancedMineOwner = {};
 
   let dialog = $state<HTMLDialogElement>();
   let req = $state<AdvancedMineRequest | null>(null);
@@ -158,8 +162,27 @@
     Boolean(req?.sasayakiCue) && (hasSasayakiSentenceMapping || hasSasayakiCueMapping),
   );
 
+  onDestroy(() => {
+    if (previewAudio) {
+      previewAudio.pause();
+      previewAudio = null;
+    }
+    openSeq++;
+    const pending = req?.onComplete;
+    req = null;
+    pending?.(false);
+  });
+
   export async function open(request: AdvancedMineRequest) {
-    if (submitting) return;
+    if (submitting) {
+      request.onComplete?.(false);
+      return;
+    }
+    if (req) {
+      const staleCb = req.onComplete;
+      req = null;
+      staleCb?.(false);
+    }
     const seq = ++openSeq;
     req = request;
     slotIndex = request.slotIndex || 0;
@@ -352,23 +375,32 @@
         content.selectedSense = "";
       }
 
-      const ok = await invoke<boolean>("anki_mine", {
-        content,
-        context: {
-          profile: currentReq.profile,
-          sentence: activeSentence,
-          clozeOffset: activeClozeOffset,
-          documentTitle: miscInfo || null,
-          bookId: currentReq.bookId,
-          sasayakiCue: currentReq.sasayakiCue,
-          sasayakiCueText: currentReq.sasayakiCueText,
-          sasayakiCueOffset: currentReq.sasayakiCueOffset,
-          sasayakiAudioFormat: currentReq.sasayakiAudioFormat ?? "mp3",
-          fieldOverrides,
-          tagsOverride: tags,
-        },
-        slotIndex,
-      });
+      // Freeze the complete submission payload synchronously before entering ankiQueue
+      const frozenContext = {
+        profile: currentReq.profile,
+        sentence: activeSentence,
+        clozeOffset: activeClozeOffset,
+        documentTitle: miscInfo || null,
+        bookId: currentReq.bookId,
+        sasayakiCue: currentReq.sasayakiCue,
+        sasayakiCueText: currentReq.sasayakiCueText,
+        sasayakiCueOffset: currentReq.sasayakiCueOffset,
+        sasayakiAudioFormat: currentReq.sasayakiAudioFormat ?? "mp3",
+        fieldOverrides,
+        tagsOverride: tags,
+      };
+      const frozenSlotIndex = slotIndex;
+
+      const ok = await ankiQueue.enqueue(
+        advancedMineOwner,
+        () =>
+          invoke<boolean>("anki_mine", {
+            content,
+            context: frozenContext,
+            slotIndex: frozenSlotIndex,
+          }),
+        true,
+      );
       if (currentSeq !== openSeq) return;
       if (!ok) {
         errorMsg = t(
@@ -462,11 +494,14 @@
               {t("上下文例句（支持扩展前后句）", "Context Sentence")}
             </span>
             <div class="flex flex-wrap items-center gap-1.5">
-              {#if req.prevSentences.length > 0}
+              {#if req.bookId !== null || req.prevSentences.length > 0 || req.nextSentences.length > 0}
                 <div class="join">
                   <button
                     class="btn join-item btn-xs btn-outline"
                     disabled={prevCount >= req.prevSentences.length}
+                    title={req.prevSentences.length === 0
+                      ? t("已到本节开头，无前一句可加", "At start of section")
+                      : t("向上扩展前一句", "Prepend previous sentence")}
                     onclick={() => adjustPrev(1)}
                   >
                     <ArrowLeft class="size-3" />
@@ -482,12 +517,13 @@
                     </button>
                   {/if}
                 </div>
-              {/if}
-              {#if req.nextSentences.length > 0}
                 <div class="join">
                   <button
                     class="btn join-item btn-xs btn-outline"
                     disabled={nextCount >= req.nextSentences.length}
+                    title={req.nextSentences.length === 0
+                      ? t("已到本节末尾，无后一句可加", "At end of section")
+                      : t("向下扩展后一句", "Append next sentence")}
                     onclick={() => adjustNext(1)}
                   >
                     {t("加后一句", "+ Next")}
