@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { uiError } from "./uiError";
+  import { t, uiLabel } from "./i18n.svelte";
   import { tick, untrack } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
@@ -350,7 +352,7 @@
 
   async function loadSasayakiAudio() {
     const result = await open({
-      filters: [{ name: "Audio", extensions: ["mp3", "m4b", "mp4"] }],
+      filters: [{ name: t("音频", "Audio"), extensions: ["mp3", "m4b", "mp4"] }],
     });
     if (!result || !sasayaki) return;
     await sasayaki.importAudio(result);
@@ -774,7 +776,7 @@
 
   function progressLine(current: number, total: number, pages: [number, number] | null): string {
     const parts: string[] = [];
-    if (showPages) parts.push(pages ? `${pages[0]} of ${pages[1]}` : "…");
+    if (showPages) parts.push(pages ? `${pages[0]} ${t("/", "of")} ${pages[1]}` : "…");
     else if (readerConfig.progressCount !== "Off") parts.push(`${current} / ${total}`);
     if (readerConfig.showPercentage) {
       const percent = total > 0 ? ((current / total) * 100).toFixed(2) : "0";
@@ -853,7 +855,7 @@
       galleryCopied = true;
       setTimeout(() => (galleryCopied = false), 1500);
     } catch (error) {
-      await message(String(error), { title: "Error", kind: "error" });
+      await message(uiError(error), { title: t("错误", "Error"), kind: "error" });
     }
   }
 
@@ -865,7 +867,7 @@
     try {
       await invoke("save_book_image", { path: image.pathname, destination });
     } catch (error) {
-      await message(String(error), { title: "Error", kind: "error" });
+      await message(uiError(error), { title: t("错误", "Error"), kind: "error" });
     }
   }
 
@@ -1039,8 +1041,8 @@
     const listening = discordConfig.showPlaybackProgress && !!sasayaki?.isPlaying;
     const info: string[] = [];
     if (stats.isTracking) {
-      if (discordConfig.showCharacters) info.push(`${formatNumber(stats.currentSession.charactersRead)}文字`);
-      if (discordConfig.showReadingSpeed) info.push(`${formatNumber(readingSpeed(stats.currentSession))}/時`);
+      if (discordConfig.showCharacters) info.push(`${formatNumber(stats.currentSession.charactersRead)} ${t("字", "characters")}`);
+      if (discordConfig.showReadingSpeed) info.push(`${formatNumber(readingSpeed(stats.currentSession))} ${t("字/小时", "/ h")}`);
     }
     const now = Date.now() / 1000;
     const playback = listening && {
@@ -1051,8 +1053,8 @@
     };
     setPresence({
       details: listening
-        ? discordConfig.showTitle ? title : "Audiobook"
-        : discordConfig.showTitle ? `Reading ${title}` : "Reading",
+        ? discordConfig.showTitle ? title : t("有声书", "Audiobook")
+        : discordConfig.showTitle ? t(`正在阅读《${title}》`, `Reading ${title}`) : t("正在阅读", "Reading"),
       state: info.join(" · ") || undefined,
       listening,
       ...playback,
@@ -1165,7 +1167,7 @@
   );
   const statsString = $derived.by(() => {
     const parts: string[] = [];
-    if (readerConfig.showReadingSpeed) parts.push(`${readingSpeed(stats.currentSession)} / h`);
+    if (readerConfig.showReadingSpeed) parts.push(`${readingSpeed(stats.currentSession)} ${t("字/小时", "/ h")}`);
     if (readerConfig.showReadingTime) parts.push(formatHourMinute(stats.currentSession.readingTime));
     return parts.join(" ");
   });
@@ -1275,9 +1277,9 @@
 
   async function showSelectionMenu(source: Window) {
     const menu = await Menu.new({ items: [
-      { item: "Copy" },
-      { text: "Highlight", items: Object.keys(highlightColors).map((color) => ({
-        text: color.charAt(0).toUpperCase() + color.slice(1),
+      { item: "Copy", text: t("复制", "Copy") },
+      { text: t("高亮", "Highlight"), items: Object.keys(highlightColors).map((color) => ({
+        text: uiLabel(color.charAt(0).toUpperCase() + color.slice(1)),
         action: () => source.postMessage({ hoshi: "create-highlight", id: crypto.randomUUID().toUpperCase(), color }, "*"),
       })) },
     ] });
@@ -1869,7 +1871,7 @@
       <div class="flex shrink-0 items-center gap-1">
         <button
           class="btn btn-ghost btn-sm btn-square text-base-content/60"
-          title="Bookshelf"
+          title={t("书架", "Bookshelf")}
           onclick={onClose}
         >
           <ArrowLeft class="size-4" />
@@ -1880,14 +1882,14 @@
             <button
               class="btn btn-ghost btn-sm btn-square {readerPanel === panel ? 'btn-active text-primary' : 'text-base-content/60'}"
               onclick={() => openReaderPanel(readerPanel === panel ? null : panel)}
-              title={panel === "Search" ? `Search (${isMac ? '⌘F' : 'Ctrl+F'})` : panel}
+              title={panel === "Search" ? `${t("书内搜索", "Search")} (${isMac ? "⌘F" : "Ctrl+F"})` : uiLabel(panel)}
             >
               <Icon class="size-4" />
             </button>
           {/if}
         {/each}
 
-        <button class="btn btn-ghost btn-sm btn-square text-base-content/60" title="Gallery" onclick={() => openGalleryImage()}>
+        <button class="btn btn-ghost btn-sm btn-square text-base-content/60" title={t("图库", "Gallery")} onclick={() => openGalleryImage()}>
           <Images class="size-4" />
         </button>
       </div>
@@ -1898,7 +1900,7 @@
             {#key backTarget}
               <button
                 class="btn btn-ghost btn-sm pointer-events-auto gap-1 px-2 font-normal tabular-nums text-base-content/60"
-                onclick={navigateBackwards}
+                title={t("返回上一位置", "Go back")} onclick={navigateBackwards}
               >
                 <Undo2 class="size-4" />
                 {backTarget}
@@ -1912,7 +1914,7 @@
             {#key forwardTarget}
               <button
                 class="btn btn-ghost btn-sm pointer-events-auto gap-1 px-2 font-normal tabular-nums text-base-content/60"
-                onclick={navigateForwards}
+                title={t("前往下一位置", "Go forward")} onclick={navigateForwards}
               >
                 {forwardTarget}
                 <Redo2 class="size-4" />
@@ -1925,7 +1927,7 @@
       <div class="ml-auto flex shrink-0 items-center gap-1">
         <button
           class="btn btn-ghost btn-sm btn-square text-base-content/60"
-          title="Statistics"
+          title={t("阅读统计", "Statistics")}
           onclick={() => statsDialog?.showModal()}
         >
           <ChartLine class="size-4" />
@@ -1946,7 +1948,7 @@
           class="btn btn-ghost btn-sm btn-square {readerPanel === 'Appearance'
             ? 'btn-active text-primary'
             : 'text-base-content/60'}"
-          title="Appearance"
+          title={t("外观", "Appearance")}
           onclick={() => openReaderPanel(readerPanel === "Appearance" ? null : "Appearance")}
         >
           Aa
@@ -1954,7 +1956,7 @@
 
         <button
           class="btn btn-ghost btn-sm btn-square text-base-content/60"
-          title={fullscreen ? "Exit Fullscreen" : "Fullscreen"}
+          title={fullscreen ? t("退出全屏", "Exit Fullscreen") : t("全屏", "Fullscreen")}
           onclick={toggleFullscreen}
         >
           {#if fullscreen}
@@ -2054,10 +2056,10 @@
       </span>
     {/if}
 
-    {#snippet transportButton(Icon: typeof Play, action: () => void)}
+    {#snippet transportButton(Icon: typeof Play, label: string, action: () => void)}
       <button
         class="flex size-5 items-center justify-center rounded hover:bg-current/10"
-        onclick={action}
+        title={label} onclick={action}
       >
         <Icon class="size-3.5" />
       </button>
@@ -2118,13 +2120,13 @@
         style={readerInfo ? `color: ${readerInfo}` : ""}
       >
         <div class="flex items-center gap-1 {vertical ? '-scale-x-100' : ''}">
-          {@render transportButton(RotateCcw, () => player.skip(false))}
-          {@render transportButton(Rewind, () => player.prevCue())}
+          {@render transportButton(RotateCcw, t("快退", "Skip backward"), () => player.skip(false))}
+          {@render transportButton(Rewind, t("上一句", "Previous cue"), () => player.prevCue())}
           <button
             class="flex size-5 items-center justify-center rounded hover:bg-current/10 {vertical
               ? '-scale-x-100'
               : ''}"
-            onclick={() => player.togglePlayback()}
+            title={player.isPlaying ? t("暂停", "Pause") : t("播放", "Play")} onclick={() => player.togglePlayback()}
           >
             {#if player.isPlaying}
               <Pause class="size-3.5" fill="currentColor" />
@@ -2132,8 +2134,8 @@
               <Play class="size-3.5" fill="currentColor" />
             {/if}
           </button>
-          {@render transportButton(FastForward, () => player.nextCue())}
-          {@render transportButton(RotateCw, () => player.skip(true))}
+          {@render transportButton(FastForward, t("下一句", "Next cue"), () => player.nextCue())}
+          {@render transportButton(RotateCw, t("快进", "Skip forward"), () => player.skip(true))}
         </div>
         {#key player.duration}
           <input
@@ -2153,7 +2155,7 @@
         <div class="group relative flex items-center">
           <button
             class="flex size-5 items-center justify-center rounded hover:bg-current/10"
-            onclick={() => player.toggleMute()}
+            title={player.volume === 0 ? t("取消静音", "Unmute") : t("静音", "Mute")} onclick={() => player.toggleMute()}
           >
             {#if player.volume === 0}
               <VolumeX class="size-3.5" />
@@ -2177,7 +2179,7 @@
         <button
           class="btn btn-ghost btn-xs btn-square text-base-content/60"
           style={readerInfo ? `color: ${readerInfo}` : ""}
-          onclick={toggleTracking}
+          title={stats.isTracking ? t("暂停统计", "Pause statistics") : t("开始统计", "Start statistics")} onclick={toggleTracking}
         >
           {#if stats.isTracking}
             <Timer class="size-4" />
@@ -2223,9 +2225,9 @@
   <dialog class="modal" bind:this={statsDialog}>
     <div class="modal-box max-w-xl border border-base-300 bg-base-100/80 backdrop-blur-lg">
       <div class="mb-4 flex items-center justify-between">
-        <h3 class="text-base font-semibold">Statistics</h3>
+        <h3 class="text-base font-semibold">{t("阅读统计", "Statistics")}</h3>
         <form method="dialog">
-          <button class="btn btn-ghost btn-sm btn-square">
+          <button class="btn btn-ghost btn-sm btn-square" title={t("关闭", "Close")}>
             <X class="size-4" />
           </button>
         </form>
@@ -2235,10 +2237,10 @@
           <div
             class="flex items-center gap-1 text-xs font-medium tracking-wide text-base-content/50 uppercase"
           >
-            <span>Session</span>
+            <span>{t("本次阅读", "Session")}</span>
             <button
               class="btn btn-ghost btn-xs btn-square"
-              onclick={toggleTracking}
+              title={stats.isTracking ? t("暂停统计", "Pause statistics") : t("开始统计", "Start statistics")} onclick={toggleTracking}
             >
               {#if stats.isTracking}
                 <Pause class="size-3.5" fill="currentColor" />
@@ -2248,44 +2250,44 @@
             </button>
           </div>
           <div class="stats w-full border border-base-300">
-            {@render statTile("Characters Read", String(stats.currentSession.charactersRead))}
-            {@render statTile("Reading Speed", String(readingSpeed(stats.currentSession)), "/ h")}
-            {@render statTile("Reading Time", formatDuration(stats.currentSession.readingTime))}
+            {@render statTile(t("已读字数", "Characters Read"), String(stats.currentSession.charactersRead))}
+            {@render statTile(t("阅读速度", "Reading Speed"), String(readingSpeed(stats.currentSession)), t("字/小时", "/ h"))}
+            {@render statTile(t("阅读时长", "Reading Time"), formatDuration(stats.currentSession.readingTime))}
           </div>
         </section>
         <section class="flex flex-col gap-2">
           <span class="text-xs font-medium tracking-wide text-base-content/50 uppercase">
-            Today
+            {t("今天", "Today")}
           </span>
           <div class="stats w-full border border-base-300">
-            {@render statTile("Characters Read", String(stats.todaysTotal.charactersRead))}
-            {@render statTile("Reading Speed", String(readingSpeed(stats.todaysTotal)), "/ h")}
-            {@render statTile("Reading Time", formatDuration(stats.todaysTotal.readingTime))}
+            {@render statTile(t("已读字数", "Characters Read"), String(stats.todaysTotal.charactersRead))}
+            {@render statTile(t("阅读速度", "Reading Speed"), String(readingSpeed(stats.todaysTotal)), t("字/小时", "/ h"))}
+            {@render statTile(t("阅读时长", "Reading Time"), formatDuration(stats.todaysTotal.readingTime))}
           </div>
         </section>
         <section class="flex flex-col gap-2">
           <span class="text-xs font-medium tracking-wide text-base-content/50 uppercase">
-            All Time
+            {t("累计", "All Time")}
           </span>
           <div class="stats w-full border border-base-300">
-            {@render statTile("Characters Read", String(stats.allTimeTotal.charactersRead))}
-            {@render statTile("Reading Speed", String(readingSpeed(stats.allTimeTotal)), "/ h")}
-            {@render statTile("Reading Time", formatDuration(stats.allTimeTotal.readingTime))}
+            {@render statTile(t("已读字数", "Characters Read"), String(stats.allTimeTotal.charactersRead))}
+            {@render statTile(t("阅读速度", "Reading Speed"), String(readingSpeed(stats.allTimeTotal)), t("字/小时", "/ h"))}
+            {@render statTile(t("阅读时长", "Reading Time"), formatDuration(stats.allTimeTotal.readingTime))}
           </div>
         </section>
         <section class="flex flex-col gap-2">
           <span class="text-xs font-medium tracking-wide text-base-content/50 uppercase">
-            Time to Finish
+            {t("预计剩余时间", "Time to Finish")}
           </span>
           <div class="stats w-full border border-base-300">
-            {@render statTile("Chapter", formatDuration(timeToFinishChapter))}
-            {@render statTile("Book", formatDuration(timeToFinishBook))}
+            {@render statTile(t("本章", "Chapter"), formatDuration(timeToFinishChapter))}
+            {@render statTile(t("全书", "Book"), formatDuration(timeToFinishBook))}
           </div>
         </section>
       </div>
     </div>
     <form method="dialog" class="modal-backdrop">
-      <button>close</button>
+      <button>{t("关闭", "close")}</button>
     </form>
   </dialog>
 
@@ -2297,22 +2299,22 @@
         style={macChrome ? "padding-top: 2.0625rem" : ""}
         class="flex items-center justify-between border-b border-base-300 px-4 py-2.5"
       >
-        <h3 class="text-base font-semibold">Gallery</h3>
+        <h3 class="text-base font-semibold">{t("图库", "Gallery")}</h3>
         <div class="flex items-center gap-1">
           {#if displayedImages.length}
-            <button class="btn btn-ghost btn-sm btn-square" disabled={galleryZoom <= 1} onclick={() => galleryViews[galleryIndex]?.setZoom(galleryZoom / 1.25)}>
+            <button class="btn btn-ghost btn-sm btn-square" title={t("缩小", "Zoom out")} disabled={galleryZoom <= 1} onclick={() => galleryViews[galleryIndex]?.setZoom(galleryZoom / 1.25)}>
               <ZoomOut class="size-4" />
             </button>
-            <button class="btn btn-ghost btn-sm min-w-14 tabular-nums" onclick={() => galleryViews[galleryIndex]?.reset()}>
+            <button class="btn btn-ghost btn-sm min-w-14 tabular-nums" title={t("重置缩放", "Reset zoom")} onclick={() => galleryViews[galleryIndex]?.reset()}>
               {galleryZoom.toFixed(1)}×
             </button>
-            <button class="btn btn-ghost btn-sm btn-square" disabled={galleryZoom >= 5} onclick={() => galleryViews[galleryIndex]?.setZoom(galleryZoom * 1.25)}>
+            <button class="btn btn-ghost btn-sm btn-square" title={t("放大", "Zoom in")} disabled={galleryZoom >= 5} onclick={() => galleryViews[galleryIndex]?.setZoom(galleryZoom * 1.25)}>
               <ZoomIn class="size-4" />
             </button>
-            <button class="btn btn-ghost btn-sm btn-square" onclick={downloadGalleryImage}>
+            <button class="btn btn-ghost btn-sm btn-square" title={t("保存图片", "Save image")} onclick={downloadGalleryImage}>
               <Download class="size-4" />
             </button>
-            <button class="btn btn-ghost btn-sm btn-square" onclick={copyGalleryImage}>
+            <button class="btn btn-ghost btn-sm btn-square" title={t("复制图片", "Copy image")} onclick={copyGalleryImage}>
               {#if galleryCopied}
                 <Check class="size-4" />
               {:else}
@@ -2321,7 +2323,7 @@
             </button>
           {/if}
           <form method="dialog">
-            <button class="btn btn-ghost btn-sm btn-square">
+            <button class="btn btn-ghost btn-sm btn-square" title={t("关闭", "Close")}>
               <X class="size-4" />
             </button>
           </form>
@@ -2362,7 +2364,7 @@
       {:else}
         <div class="flex flex-1 flex-col items-center justify-center gap-2 text-base-content/50">
           <Images class="size-8" />
-          <span class="text-sm">No Images</span>
+          <span class="text-sm">{t("暂无图片", "No Images")}</span>
         </div>
       {/if}
     </div>
@@ -2422,10 +2424,10 @@
         style={macChrome ? "padding-top: 2.0625rem" : ""}
         class="flex shrink-0 items-center justify-between border-b border-base-300 px-4 py-2.5"
       >
-        <h2 class="text-sm font-semibold">{panel}</h2>
+        <h2 class="text-sm font-semibold">{panel ? uiLabel(panel) : ""}</h2>
         <button
           class="btn btn-ghost btn-sm btn-square"
-          onclick={() => openReaderPanel(null)}
+          title={t("关闭", "Close")} onclick={() => openReaderPanel(null)}
         >
           <X class="size-4" />
         </button>
@@ -2453,22 +2455,22 @@
             <div class="grid {pageProgress ? 'grid-cols-[auto_auto_auto_minmax(0,1fr)]' : 'grid-cols-[auto_auto_minmax(0,1fr)]'} items-center gap-x-2 whitespace-nowrap text-xs tabular-nums text-base-content/60">
               <span></span>
               <span class="flex items-center gap-1 text-base-content/40">
-                Characters
-                <button class="btn btn-ghost btn-xs btn-square h-4 min-h-0 text-base-content/60" title="Jump to" onclick={() => (jumpToOpen = !jumpToOpen)}>
+                {t("字数", "Characters")}
+                <button class="btn btn-ghost btn-xs btn-square h-4 min-h-0 text-base-content/60" title={t("跳转", "Jump to")} onclick={() => (jumpToOpen = !jumpToOpen)}>
                   <ArrowRightToLine class="size-3.5" />
                 </button>
               </span>
               {#if pageProgress}
-                <span class="text-base-content/40">Pages</span>
+                <span class="text-base-content/40">{t("页数", "Pages")}</span>
               {/if}
               <span></span>
-              <span>Book</span>
+              <span>{t("全书", "Book")}</span>
               <span>{currentChar} / {bookInfo.characterCount}</span>
               {#if pageProgress}
                 <span>{pageProgress.page} / {pageProgress.total}</span>
               {/if}
               <span class="overflow-hidden text-right">{bookPercent}%</span>
-              <span>Chapter</span>
+              <span>{t("本章", "Chapter")}</span>
               <span>{chapterRange.character} / {chapterRange.total}</span>
               {#if pageProgress}
                 <span>{pageProgress.chapterPage} / {pageProgress.chapterTotal}</span>
@@ -2480,15 +2482,15 @@
 
         {#if jumpToOpen}
           <div class="flex flex-col gap-2 border-b border-base-300 px-4 pb-3">
-            <span class="text-sm font-semibold">Jump to</span>
+            <span class="text-sm font-semibold">{t("跳转至", "Jump to")}</span>
             <input
               class="input input-sm w-full"
-              placeholder="Character count"
+              placeholder={t("字数位置", "Character count")}
               bind:value={jumpToInput}
               onkeydown={(e) => e.key === "Enter" && confirmJumpTo()}
             />
             {#if jumpToInvalid}
-              <span class="text-xs text-error">Please enter a valid character count</span>
+              <span class="text-xs text-error">{t("请输入有效字数", "Please enter a valid character count")}</span>
             {/if}
             <div class="flex justify-end gap-2">
               <button
@@ -2499,9 +2501,9 @@
                   jumpToInvalid = false;
                 }}
               >
-                Cancel
+                {t("取消", "Cancel")}
               </button>
-              <button class="btn btn-neutral btn-sm" onclick={confirmJumpTo}>Go</button>
+              <button class="btn btn-neutral btn-sm" onclick={confirmJumpTo}>{t("跳转", "Go")}</button>
             </div>
           </div>
         {/if}
@@ -2552,19 +2554,19 @@
                 {#if sasayaki.cover}
                   <img src={sasayaki.cover} alt="" class="size-12 shrink-0 rounded-md object-cover" />
                 {/if}
-                <span class="truncate text-sm">{sasayaki.playback.audioPath?.split(/[\\/]/).pop() ?? "No file selected"}</span>
+                <span class="truncate text-sm">{sasayaki.playback.audioPath?.split(/[\\/]/).pop() ?? t("未选择文件", "No file selected")}</span>
               </div>
               {#if sasayaki.hasAudio}
                 <div class="flex items-center justify-center gap-3 text-base-content/60 {vertical ? '-scale-x-100' : ''}">
-                  <button class="btn btn-ghost btn-sm btn-square" onclick={() => sasayaki.skip(false)}>
+                  <button class="btn btn-ghost btn-sm btn-square" title={t("快退", "Skip backward")} onclick={() => sasayaki.skip(false)}>
                     <RotateCcw class="size-4" />
                   </button>
-                  <button class="btn btn-ghost btn-sm btn-square" onclick={() => sasayaki.prevCue()}>
+                  <button class="btn btn-ghost btn-sm btn-square" title={t("上一句", "Previous cue")} onclick={() => sasayaki.prevCue()}>
                     <Rewind class="size-4" />
                   </button>
                   <button
                     class="btn btn-circle border-0 bg-base-content text-base-100 {vertical ? '-scale-x-100' : ''}"
-                    onclick={() => sasayaki.togglePlayback()}
+                    title={sasayaki.isPlaying ? t("暂停", "Pause") : t("播放", "Play")} onclick={() => sasayaki.togglePlayback()}
                   >
                     {#if sasayaki.isPlaying}
                       <Pause class="size-4" fill="currentColor" />
@@ -2572,10 +2574,10 @@
                       <Play class="size-4" fill="currentColor" />
                     {/if}
                   </button>
-                  <button class="btn btn-ghost btn-sm btn-square" onclick={() => sasayaki.nextCue()}>
+                  <button class="btn btn-ghost btn-sm btn-square" title={t("下一句", "Next cue")} onclick={() => sasayaki.nextCue()}>
                     <FastForward class="size-4" />
                   </button>
-                  <button class="btn btn-ghost btn-sm btn-square" onclick={() => sasayaki.skip(true)}>
+                  <button class="btn btn-ghost btn-sm btn-square" title={t("快进", "Skip forward")} onclick={() => sasayaki.skip(true)}>
                     <RotateCw class="size-4" />
                   </button>
                 </div>
@@ -2605,17 +2607,17 @@
 
           <SettingGroup>
             <SettingSlider
-              label="Delay"
+              label={t("延迟", "Delay")}
               compact
               value={sasayaki.delay}
-              display={`${sasayaki.delay >= 0 ? "+" : ""}${sasayaki.delay.toFixed(2)}s`}
+              display={`${sasayaki.delay >= 0 ? "+" : ""}${sasayaki.delay.toFixed(2)}${t(" 秒", "s")}`}
               min={-4}
               max={4}
               step={0.05}
               onchange={(value) => sasayaki.setDelay(value)}
             />
             <SettingSlider
-              label="Speed"
+              label={t("语速", "Speed")}
               compact
               value={sasayaki.rate}
               display={`${sasayaki.rate.toFixed(2)}x`}
@@ -2625,7 +2627,7 @@
               onchange={(value) => sasayaki.setRate(value)}
             />
             <SettingSlider
-              label="Volume"
+              label={t("音量", "Volume")}
               compact
               value={sasayaki.volume}
               display={`${Math.round(sasayaki.volume * 100)}%`}
@@ -2641,11 +2643,11 @@
           <div class="mt-auto flex gap-2">
             <button class="btn btn-outline btn-sm flex-1" onclick={loadSasayakiAudio}>
               <Upload class="size-4" />
-              Load Audio
+              {t("加载音频", "Load Audio")}
             </button>
             <button class="btn btn-outline btn-sm flex-1" onclick={() => matchDialog?.show(id)}>
               <Captions class="size-4" />
-              Match
+              {t("匹配", "Match")}
             </button>
           </div>
         </div>

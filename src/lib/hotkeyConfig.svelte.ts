@@ -1,3 +1,4 @@
+import { t, uiLabel } from "./i18n.svelte";
 import { persisted } from "./persisted.svelte";
 import { isMac } from "./platform";
 
@@ -124,11 +125,13 @@ export function hotkeyLabel(key: string): string {
   }
   if (key === "Alt" && isMac) return "Option";
   if (key === "Meta") return isMac ? "Command" : "Windows";
+  if (key === "ArrowLeft") return "←";
+  if (key === "ArrowRight") return "→";
   if (key === "ArrowUp") return "↑";
   if (key === "ArrowDown") return "↓";
-  if (key === "") return "None";
+  if (key === "") return t("无", "None");
   if (key === "Control") return "Ctrl";
-  if (key === " ") return "Space";
-  if (key in mouseButtonLabels) return mouseButtonLabels[key];
+  if (key === " ") return t("空格", "Space");
+  if (key in mouseButtonLabels) return uiLabel(mouseButtonLabels[key]);
   return key.length === 1 ? key.toUpperCase() : key;
 }

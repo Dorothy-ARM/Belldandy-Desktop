@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t, uiConfig } from "./i18n.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { ask } from "@tauri-apps/plugin-dialog";
   import { Trash2 } from "@lucide/svelte";
@@ -21,31 +22,31 @@
   let hours = $state(0);
   let minutes = $state(0);
 
-  const dayMonthYearTime = new Intl.DateTimeFormat(undefined, {
+  const dayMonthYearTime = $derived(new Intl.DateTimeFormat(uiConfig.locale, {
     day: "numeric",
     month: "short",
     year: "numeric",
     hour: "numeric",
     minute: "numeric",
-  });
+  }));
 
-  const dayMonthYear = new Intl.DateTimeFormat(undefined, {
+  const dayMonthYear = $derived(new Intl.DateTimeFormat(uiConfig.locale, {
     day: "numeric",
     month: "short",
     year: "numeric",
-  });
+  }));
 
-  const time = new Intl.DateTimeFormat(undefined, {
+  const time = $derived(new Intl.DateTimeFormat(uiConfig.locale, {
     hour: "numeric",
     minute: "numeric",
-  });
+  }));
 
-  const dayMonthTime = new Intl.DateTimeFormat(undefined, {
+  const dayMonthTime = $derived(new Intl.DateTimeFormat(uiConfig.locale, {
     day: "numeric",
     month: "short",
     hour: "numeric",
     minute: "numeric",
-  });
+  }));
 
   export async function show(bookFolder: string, title: string) {
     folder = bookFolder;
@@ -110,18 +111,20 @@
   }
 
   async function deleteSession(entry: SessionEntry) {
-    if (!(await ask(`This will delete the session from ${dayMonthYearTime.format(new Date(entry.session.startedAt))}.`, {
-      title: "Delete Session?",
+    const date = dayMonthYearTime.format(new Date(entry.session.startedAt));
+    if (!(await ask(t(`将删除开始于 ${date} 的阅读记录。`, `This will delete the session from ${date}.`), {
+      title: t("删除这次阅读记录？", "Delete Session?"),
       kind: "warning",
-      okLabel: "Delete",
-      cancelLabel: "Cancel",
+      okLabel: t("删除", "Delete"),
+      cancelLabel: t("取消", "Cancel"),
     }))) return;
     await deleteSessions([entry.id]);
   }
 
   async function deleteAll() {
-    if (!(await ask("This will delete all recorded statistics for this book.", {
-      title: "Delete All Statistics?",
+    if (!(await ask(t("将删除本书的全部阅读统计。", "This will delete all recorded statistics for this book."), {
+      title: t("删除全部统计记录？", "Delete All Statistics?"),
+      okLabel: t("删除", "Delete"), cancelLabel: t("取消", "Cancel"),
       kind: "warning",
     }))) return;
     await deleteSessions(sessionDays.flatMap((day) => day.entries).map((entry) => entry.id));
@@ -139,7 +142,7 @@
           {dayMonthTime.format(new Date(editing.session.startedAt))}
         </span>
         <label class="flex items-center justify-between gap-4">
-          <span class="text-sm">Characters Read</span>
+          <span class="text-sm">{t("已读字数", "Characters Read")}</span>
           <input
             type="number"
             min="0"
@@ -148,8 +151,8 @@
           />
         </label>
         <div class="flex items-center justify-between gap-4">
-          <span class="text-sm">Reading Time</span>
-          <div class="flex w-44 gap-2">
+          <span class="text-sm">{t("阅读时长", "Reading Time")}</span>
+          <div class="flex w-52 gap-2">
             <label class="input input-sm min-w-0 flex-1">
               <input
                 type="number"
@@ -158,7 +161,7 @@
                 class="min-w-0 flex-1 tabular-nums"
                 bind:value={hours}
               />
-              <span class="text-base-content/60">h</span>
+              <span class="text-base-content/60">{t("小时", "h")}</span>
             </label>
             <label class="input input-sm min-w-0 flex-1">
               <input
@@ -168,13 +171,13 @@
                 class="min-w-0 flex-1 tabular-nums"
                 bind:value={minutes}
               />
-              <span class="text-base-content/60">m</span>
+              <span class="text-base-content/60">{t("分钟", "m")}</span>
             </label>
           </div>
         </div>
         <div class="flex justify-end gap-2">
-          <button class="btn btn-ghost btn-sm" onclick={() => (editing = null)}>Cancel</button>
-          <button class="btn btn-neutral btn-sm" onclick={save}>Save</button>
+          <button class="btn btn-ghost btn-sm" onclick={() => (editing = null)}>{t("取消", "Cancel")}</button>
+          <button class="btn btn-neutral btn-sm" onclick={save}>{t("保存", "Save")}</button>
         </div>
       </div>
     {:else}
@@ -182,7 +185,7 @@
         <div
           class="flex h-12 items-center justify-center rounded-box border border-base-300 text-sm text-base-content/60"
         >
-          No Statistics
+          {t("暂无统计记录", "No Statistics")}
         </div>
       {:else}
         <div class="flex min-h-0 flex-col gap-4 overflow-y-auto">
@@ -194,7 +197,7 @@
               <ul class="list rounded-box border border-base-300">
                 {#each day.entries as entry (entry.id)}
                   <li class="list-row items-center has-[button.list-col-grow:hover]:bg-base-200">
-                    <button class="list-col-grow text-left after:absolute after:inset-0" onclick={() => edit(entry)}>
+                    <button class="list-col-grow text-left after:absolute after:inset-0" title={t("编辑阅读记录", "Edit session")} onclick={() => edit(entry)}>
                       <div class="text-sm">{time.format(new Date(entry.session.startedAt))}</div>
                       <div class="text-xs text-base-content/60 tabular-nums">
                         {formatNumber(entry.session.charactersRead)}
@@ -205,7 +208,7 @@
                     </span>
                     <button
                       class="btn btn-ghost btn-xs btn-square relative text-base-content/50"
-                      onclick={() => deleteSession(entry)}
+                      title={t("删除阅读记录", "Delete session")} onclick={() => deleteSession(entry)}
                     >
                       <Trash2 class="size-4" />
                     </button>
@@ -218,14 +221,14 @@
       {/if}
 
       <div class="modal-action mt-0 justify-between">
-        <button class="btn btn-error btn-sm" onclick={deleteAll}>Delete All Statistics</button>
+        <button class="btn btn-error btn-sm" onclick={deleteAll}>{t("删除全部统计记录", "Delete All Statistics")}</button>
         <form method="dialog">
-          <button class="btn btn-sm">Done</button>
+          <button class="btn btn-sm">{t("完成", "Done")}</button>
         </form>
       </div>
     {/if}
   </div>
   <form method="dialog" class="modal-backdrop">
-    <button>close</button>
+    <button>{t("关闭", "close")}</button>
   </form>
 </dialog>

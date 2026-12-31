@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { uiError } from "./uiError";
+  import { t } from "./i18n.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -64,8 +66,8 @@
 
 <dialog class="modal" bind:this={dialog} oncancel={(e) => installing && e.preventDefault()}>
   <div class="modal-box">
-    <h3 class="mb-2 text-base font-semibold">Update Available</h3>
-    <p class="text-sm text-base-content/70">Hoshi Reader {version} is available.</p>
+    <h3 class="mb-2 text-base font-semibold">{t("有可用更新", "Update Available")}</h3>
+    <p class="text-sm text-base-content/70">Hoshi Reader {version} {t("现已可用。", "is available.")}</p>
     {#if installing}
       <div class="mt-4 flex flex-col gap-1.5">
         {#if progress?.total}
@@ -75,23 +77,23 @@
         {/if}
         <span class="text-xs text-base-content/60 tabular-nums">
           {#if downloaded}
-            Installing…
+            {t("正在安装…", "Installing…")}
           {:else if progress?.total}
-            Downloading… {megabytes(progress.downloaded)} / {megabytes(progress.total)} MB
+            {t("正在下载…", "Downloading…")} {megabytes(progress.downloaded)} / {megabytes(progress.total)} MB
           {:else}
-            Downloading…
+            {t("正在下载…", "Downloading…")}
           {/if}
         </span>
       </div>
     {/if}
     {#if error}
-      <p class="mt-3 select-text text-sm text-error">{error}</p>
+      <p class="mt-3 select-text text-sm text-error">{uiError(error)}</p>
     {/if}
     <div class="modal-action">
       <form method="dialog">
-        <button class="btn btn-sm" disabled={installing}>Later</button>
+        <button class="btn btn-sm" disabled={installing}>{t("稍后", "Later")}</button>
       </form>
-      <button class="btn btn-primary btn-sm" disabled={installing} onclick={install}>Install & Restart</button>
+      <button class="btn btn-primary btn-sm" disabled={installing} onclick={install}>{t("安装并重启", "Install & Restart")}</button>
     </div>
   </div>
 </dialog>

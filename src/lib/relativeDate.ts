@@ -1,3 +1,5 @@
+import { uiConfig } from "./i18n.svelte";
+
 const units: [Intl.RelativeTimeFormatUnit, number][] = [
   ["year", 31536000],
   ["month", 2592000],
@@ -7,10 +9,13 @@ const units: [Intl.RelativeTimeFormatUnit, number][] = [
   ["minute", 60],
   ["second", 1],
 ];
-const formatter = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+const formatters = {
+  "zh-CN": new Intl.RelativeTimeFormat("zh-CN", { numeric: "auto" }),
+  en: new Intl.RelativeTimeFormat("en", { numeric: "auto" }),
+};
 
 export function relativeDate(date: number) {
   const seconds = date + 978307200 - Date.now() / 1000;
   const [unit, size] = units.find(([, size]) => Math.abs(seconds) >= size) ?? units[units.length - 1];
-  return formatter.format(Math.round(seconds / size), unit);
+  return formatters[uiConfig.locale].format(Math.round(seconds / size), unit);
 }

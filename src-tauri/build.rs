@@ -4,6 +4,9 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
+    println!("cargo:rerun-if-changed=icons/icon.ico");
+    println!("cargo:rerun-if-changed=icons/32x32.png");
+    println!("cargo:rerun-if-changed=icons/icon.png");
     if env::var("CARGO_CFG_TARGET_OS").unwrap() == "macos" {
         build_swift();
     }

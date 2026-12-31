@@ -1,4 +1,47 @@
 @import "tailwindcss";
+/* daisyUI 5.7 emits invalid leading combinators inside @scope for join.
+   Keep join-item and supply its group variables with explicit selectors. */
+@source not inline("join");
+
+@layer utilities {
+  .join {
+    display: inline-flex;
+    align-items: stretch;
+    --join-v: 0;
+    --join-h: 1;
+    --join-ss: 0;
+    --join-se: 0;
+    --join-es: 0;
+    --join-ee: 0;
+    --join-ml: 0;
+    --join-mt: 0;
+  }
+
+  .join > :first-child {
+    --join-ss: var(--radius-field);
+    --join-es: var(--radius-field);
+  }
+
+  .join > :last-child {
+    --join-se: var(--radius-field);
+    --join-ee: var(--radius-field);
+  }
+
+  .join > :not(:first-child) {
+    --join-ml: calc(-1 * var(--border, 1px));
+  }
+
+  @media (hover: hover) {
+    .join > :where(.btn:hover, :has(.btn:hover)) {
+      z-index: 1;
+    }
+  }
+
+  .join > :focus-within {
+    z-index: 2;
+  }
+}
+
 @plugin "daisyui" {
   themes: false;
 }
@@ -115,9 +158,14 @@ body,
   overscroll-behavior: none;
 }
 
-body {
-  font-family: system-ui, -apple-system, "Hiragino Kaku Gothic ProN",
+body,
+body .font-sans {
+  font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system,
+    "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Noto Sans SC",
+    "Microsoft YaHei UI", "Microsoft YaHei", "Hiragino Kaku Gothic ProN",
     "Yu Gothic UI", "Noto Sans JP", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
 body,

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { uiError } from "./lib/uiError";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { message, open } from "@tauri-apps/plugin-dialog";
@@ -114,11 +115,11 @@
       try {
         await invoke("import_book", { path });
       } catch (error) {
-        errors.push(`${path.split(/[\\/]/).pop()}: ${error}`);
+        errors.push(`${path.split(/[\\/]/).pop()}: ${uiError(error)}`);
       }
     }
     if (paths.length) await refresh();
-    if (errors.length) await message(errors.join("\n"), { title: "Error", kind: "error" });
+    if (errors.length) await message(errors.join("\n"), { title: t("错误", "Error"), kind: "error" });
   }
 
   $effect(() => {
@@ -129,7 +130,7 @@
   });
 
   $effect(() => {
-    if (!current) setPresence({ details: "Browsing library" });
+    if (!current) setPresence({ details: t("正在浏览书库", "Browsing library") });
   });
 
   $effect(() => {
@@ -232,7 +233,7 @@
       items: [
         {
           id: `rename-series-${key}`,
-          text: "Rename Series",
+          text: t("重命名系列", "Rename Series"),
           action: () => {
             renameSeriesKey = key;
             renameSeriesText = name;
@@ -248,10 +249,10 @@
     e.preventDefault();
     const menu = await Menu.new({
       items: [
-        { id: `rename-shelf-${name}`, text: "Rename", action: () => manageShelves?.openRename(name) },
-        { id: `hide-shelf-${name}`, text: "Hide", action: () => manageShelves?.setHidden(name, true) },
+        { id: `rename-shelf-${name}`, text: t("重命名", "Rename"), action: () => manageShelves?.openRename(name) },
+        { id: `hide-shelf-${name}`, text: t("隐藏", "Hide"), action: () => manageShelves?.setHidden(name, true) },
         { item: "Separator" },
-        { id: `delete-shelf-${name}`, text: "Delete", action: () => manageShelves?.removeShelf(name) },
+        { id: `delete-shelf-${name}`, text: t("删除", "Delete"), action: () => manageShelves?.removeShelf(name) },
       ],
     });
     await menu.popup();
@@ -469,7 +470,7 @@
       </div>
     </div>
     <form method="dialog" class="modal-backdrop">
-      <button>close</button>
+      <button>{t("关闭", "close")}</button>
     </form>
   </dialog>
 {/if}

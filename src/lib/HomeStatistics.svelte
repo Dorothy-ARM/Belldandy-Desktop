@@ -1,6 +1,6 @@
 <script lang="ts">
   import { ArrowUpRight } from "@lucide/svelte";
-  import { t } from "./i18n.svelte";
+  import { t, uiConfig } from "./i18n.svelte";
   import GoalGauge from "./GoalGauge.svelte";
   import {
     addDays,
@@ -15,9 +15,9 @@
 
   let { model, onOpen }: { model: StatisticsModel; onOpen: () => void } = $props();
 
-  const monthName = new Intl.DateTimeFormat(undefined, { month: "short" });
-  const weekdayName = new Intl.DateTimeFormat(undefined, { weekday: "narrow" });
-  const weekdayShort = new Intl.DateTimeFormat(undefined, { weekday: "short" });
+  const monthName = $derived(new Intl.DateTimeFormat(uiConfig.locale, { month: "short" }));
+  const weekdayName = $derived(new Intl.DateTimeFormat(uiConfig.locale, { weekday: "narrow" }));
+  const weekdayShort = $derived(new Intl.DateTimeFormat(uiConfig.locale, { weekday: "short" }));
   const recentDays = $derived(Array.from({ length: 7 }, (_, index) => {
     const key = dayKey(addDays(keyToDate(model.today), index - 6));
     return model.day(key) ?? { dateKey: key, readingTime: 0, charactersRead: 0 };
@@ -36,9 +36,9 @@
       days: Array.from({ length: 7 }, (_, day) => dayKey(addDays(start, day))),
     };
   }));
-  const weekdayLabels = Array.from({ length: 7 }, (_, index) => index % 2 === 0
+  const weekdayLabels = $derived(Array.from({ length: 7 }, (_, index) => index % 2 === 0
     ? weekdayName.format(addDays(new Date(2024, 0, 7), firstWeekday() + index))
-    : "");
+    : ""));
 </script>
 
 <section class="@container/activity rounded-lg border border-base-300 bg-base-200/20 p-4">
@@ -80,7 +80,7 @@
                 style:bottom="{recentAverage / chartMax * 100}%"
               >
                 <span class="absolute left-full -translate-y-1/2 pl-1 text-[10px] whitespace-nowrap text-primary">
-                  avg
+                  {t("日均", "avg")}
                 </span>
               </div>
             {/if}
@@ -95,12 +95,12 @@
               {/each}
             </div>
             {#if recentTime === 0}
-              <span class="absolute inset-0 flex items-center justify-center text-xs text-base-content/50">No reading in the last 7 days</span>
+              <span class="absolute inset-0 flex items-center justify-center text-xs text-base-content/50">{t("最近 7 天暂无阅读记录", "No reading in the last 7 days")}</span>
             {/if}
           </div>
           <div class="mt-2 grid grid-cols-7 text-center text-[10px] text-base-content/60">
             {#each recentDays as day (day.dateKey)}
-              <span class={day.dateKey === model.today ? "text-primary" : ""}>{day.dateKey === model.today ? "Today" : weekdayShort.format(keyToDate(day.dateKey))}</span>
+              <span class={day.dateKey === model.today ? "text-primary" : ""}>{day.dateKey === model.today ? t("今天", "Today") : weekdayShort.format(keyToDate(day.dateKey))}</span>
             {/each}
           </div>
         </div>
@@ -112,7 +112,7 @@
     </div>
 
     <div class="flex min-w-0 flex-col gap-3 border-t border-base-300 pt-4 @3xl/activity:col-start-1 @3xl/activity:row-start-2 @5xl/activity:col-start-3 @5xl/activity:row-start-1 @5xl/activity:border-t-0 @5xl/activity:border-l @5xl/activity:pt-0 @5xl/activity:pl-5">
-      <h3 class="text-xs font-medium">Last 12 weeks</h3>
+      <h3 class="text-xs font-medium">{t("最近 12 周", "Last 12 weeks")}</h3>
       <div class="flex gap-2">
         <div class="grid shrink-0 grid-rows-7 gap-1 pt-4">
           {#each weekdayLabels as label, index (index)}
@@ -140,8 +140,8 @@
         </div>
       </div>
       <div class="flex gap-3 text-[10px] text-base-content/60">
-        <span class="flex items-center gap-1.5"><span class="size-2.5 rounded-[2.5px] border border-primary"></span>Read</span>
-        <span class="flex items-center gap-1.5"><span class="size-2.5 rounded-[2.5px] bg-primary"></span>Goal met</span>
+        <span class="flex items-center gap-1.5"><span class="size-2.5 rounded-[2.5px] border border-primary"></span>{t("已阅读", "Read")}</span>
+        <span class="flex items-center gap-1.5"><span class="size-2.5 rounded-[2.5px] bg-primary"></span>{t("已达标", "Goal met")}</span>
       </div>
     </div>
   </div>

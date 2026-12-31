@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { uiError } from "./uiError";
+  import { t } from "./i18n.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { ask } from "@tauri-apps/plugin-dialog";
@@ -35,14 +37,14 @@
   async function attach(choice: "merge" | "device" | "cloud") {
     if (choice === "device") {
       const confirmed = await ask(
-        "This will permanently delete the library on Google Drive and replace it with the library from this device. Anything not on this device will be lost.",
-        { title: "Upload to Google Drive?", kind: "warning", okLabel: "Replace", cancelLabel: "Cancel" },
+        t("将永久删除 Google Drive 上的书库，并用本机书库替换。仅保存在云端的内容将丢失。", "This will permanently delete the library on Google Drive and replace it with the library from this device. Anything not on this device will be lost."),
+        { title: t("上传到 Google Drive？", "Upload to Google Drive?"), kind: "warning", okLabel: t("替换", "Replace"), cancelLabel: t("取消", "Cancel") },
       );
       if (!confirmed) return;
     } else if (choice === "cloud") {
       const confirmed = await ask(
-        "This will permanently delete the library on this device and replace it with the library from Google Drive. Anything not on Google Drive will be lost.",
-        { title: "Download from Google Drive?", kind: "warning", okLabel: "Replace", cancelLabel: "Cancel" },
+        t("将永久删除本机书库，并用 Google Drive 上的书库替换。仅保存在本机的内容将丢失。", "This will permanently delete the library on this device and replace it with the library from Google Drive. Anything not on Google Drive will be lost."),
+        { title: t("从 Google Drive 下载？", "Download from Google Drive?"), kind: "warning", okLabel: t("替换", "Replace"), cancelLabel: t("取消", "Cancel") },
       );
       if (!confirmed) return;
     }
@@ -61,20 +63,20 @@
 
 <dialog class="modal" bind:this={dialog} oncancel={() => (attachPrompt.dismissed = true)}>
   <div class="modal-box max-w-sm">
-    <h3 class="mb-2 text-base font-semibold">Merge Libraries?</h3>
-    <p class="text-sm text-base-content/70">Google Drive already has a library. Merging combines changes from both libraries.</p>
+    <h3 class="mb-2 text-base font-semibold">{t("合并书库？", "Merge Libraries?")}</h3>
+    <p class="text-sm text-base-content/70">{t("Google Drive 中已有书库。合并后，两边的更改都会保留。", "Google Drive already has a library. Merging combines changes from both libraries.")}</p>
     {#if error}
-      <p class="mt-3 select-text whitespace-pre-line text-sm text-error">{error}</p>
+      <p class="mt-3 select-text whitespace-pre-line text-sm text-error">{uiError(error)}</p>
     {/if}
     <div class="mt-5 flex flex-col gap-2">
-      <button class="btn btn-neutral btn-sm" disabled={attaching} onclick={() => attach("merge")}>Merge</button>
+      <button class="btn btn-neutral btn-sm" disabled={attaching} onclick={() => attach("merge")}>{t("合并", "Merge")}</button>
       <button class="btn btn-outline btn-error btn-sm" disabled={attaching} onclick={() => attach("cloud")}>
-        Download from Google Drive
+        {t("从 Google Drive 下载", "Download from Google Drive")}
       </button>
       <button class="btn btn-outline btn-error btn-sm" disabled={attaching} onclick={() => attach("device")}>
-        Upload to Google Drive
+        {t("上传到 Google Drive", "Upload to Google Drive")}
       </button>
-      <button class="btn btn-sm" disabled={attaching} onclick={() => (attachPrompt.dismissed = true)}>Cancel</button>
+      <button class="btn btn-sm" disabled={attaching} onclick={() => (attachPrompt.dismissed = true)}>{t("取消", t("取消", "Cancel"))}</button>
     </div>
   </div>
 </dialog>

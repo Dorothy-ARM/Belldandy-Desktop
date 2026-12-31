@@ -1,3 +1,4 @@
+import { t } from "./i18n.svelte";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isWindows } from "./platform";
@@ -76,7 +77,8 @@ export class SasayakiPlayer {
   delay = $state(0);
   rate = $state(1);
   volume = $state(1);
-  errorMessage = $state<string | null>(null);
+  private audioFailed = $state(false);
+  errorMessage = $derived(this.audioFailed ? t("无法加载音频文件。", "Could not load the audio file.") : null);
   hasAudio = $state(false);
   cover = $state<string | null>(null);
 
@@ -230,7 +232,7 @@ export class SasayakiPlayer {
     this.teardown();
     this.playback = { ...this.playback, audioPath: path };
     this.savePlayback();
-    this.errorMessage = null;
+    this.audioFailed = false;
     this.setupPlayer();
   }
 
@@ -461,7 +463,7 @@ export class SasayakiPlayer {
       clearInterval(this.ticker);
     });
     audio.addEventListener("error", () => {
-      this.errorMessage = "Could not load the audio file.";
+      this.audioFailed = true;
     });
     this.audio = audio;
     this.hasAudio = true;

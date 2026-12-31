@@ -5,6 +5,8 @@
 </script>
 
 <script lang="ts">
+  import { uiError } from "./uiError";
+  import { t } from "./i18n.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { Menu, Submenu, type MenuOptions } from "@tauri-apps/api/menu";
@@ -213,11 +215,11 @@
   });
 
   async function resetOrder() {
-    if (!(await ask(seriesKey !== null ? "This restores the default order." : "This restores the default order on all devices.", {
-      title: "Reset Order?",
+    if (!(await ask(seriesKey !== null ? t("将恢复默认排序。", "This restores the default order.") : t("所有设备将恢复默认排序。", "This restores the default order on all devices."), {
+      title: t("重置排序？", "Reset Order?"),
       kind: "warning",
-      okLabel: "Reset",
-      cancelLabel: "Cancel",
+      okLabel: t("重置", "Reset"),
+      cancelLabel: t("取消", "Cancel"),
     }))) return;
     if (seriesKey !== null) resetSeriesOrder(seriesKey);
     else if (shelfName) await resetShelfOrder(shelfName);
@@ -255,7 +257,7 @@
       selectedIds = selectedIds.includes(book.id) ? selectedIds.filter((selected) => selected !== book.id) : [...selectedIds, book.id];
       anchor = index;
     } else if (book.epubRemoved) {
-      toast?.show("The EPUB of this book was removed.", "error");
+      toast?.show(() => t("这本书的 EPUB 文件已移除。", "The EPUB of this book was removed."), "error");
     } else if (!book.epub) {
       openTarget = book.id;
       downloadBook(book, true);
@@ -286,7 +288,7 @@
       const status = await invoke<GoogleDriveSyncStatus>("gdrive_sync_state");
       onOpen(downloaded.id, status.errorMessage === null);
     } catch (e) {
-      toast?.show(String(e), "error");
+      toast?.show(() => uiError(e), "error");
     } finally {
       delete downloadingBooks[book.id];
     }
@@ -310,10 +312,10 @@
 
   function moveItems(ids: string[]) {
     return [
-      { id: "move-none", text: "None", action: () => moveTo(ids, null) },
+      { id: "move-none", text: t("无", "None"), action: () => moveTo(ids, null) },
       ...shelves.list.map((shelf) => ({ id: `move-${shelf.name}`, text: shelf.name, action: () => moveTo(ids, shelf.name) })),
       { item: "Separator" as const },
-      { id: "move-new", text: "New Shelf…", action: () => openNewShelf(ids) },
+      { id: "move-new", text: t("新建书架…", "New Shelf…"), action: () => openNewShelf(ids) },
     ];
   }
 
@@ -336,7 +338,7 @@
   }
 
   async function deleteSelected() {
-    if (await deleteBooks(selectedBooks, `Delete ${selectedBooks.length} book(s)?`)) clearSelection();
+    if (await deleteBooks(selectedBooks, t(`删除选中的 ${selectedBooks.length} 本书？`, `Delete ${selectedBooks.length} book(s)?`))) clearSelection();
   }
 
   async function deleteBooks(books: BookMetadata[], text: string) {
@@ -344,17 +346,19 @@
       ? await Promise.all(books.map((book) => !!book.epub && invoke<boolean>("gdrive_published_epub", { id: book.id })))
       : [];
     const local = books.filter((_, index) => published[index]);
+    const localLabel = t("仅删除本机副本", "Delete Local");
+    const everywhereLabel = t("从所有设备删除", "Delete Everywhere");
     let choice: string | null = null;
     if (local.length > 0) {
       choice = await message(text, {
         kind: "warning",
-        buttons: { yes: "Delete Local", no: "Delete Everywhere", cancel: "Cancel" },
+        buttons: { yes: localLabel, no: everywhereLabel, cancel: t("取消", "Cancel") },
       });
-    } else if (await ask(text, { kind: "warning", okLabel: syncConfig.enableSync ? "Delete Everywhere" : "Delete", cancelLabel: "Cancel" })) {
-      choice = "Delete Everywhere";
+    } else if (await ask(text, { kind: "warning", okLabel: syncConfig.enableSync ? everywhereLabel : t("删除", "Delete"), cancelLabel: t("取消", "Cancel") })) {
+      choice = everywhereLabel;
     }
-    if (choice === "Delete Local") for (const book of local) await onDeleteLocal(book.id);
-    else if (choice === "Delete Everywhere") for (const book of books) await onDelete(book.id);
+    if (choice === localLabel) for (const book of local) await onDeleteLocal(book.id);
+    else if (choice === everywhereLabel) for (const book of books) await onDelete(book.id);
     else return false;
     return true;
   }
@@ -405,19 +409,19 @@
         if (completionRemove && book.epub) await invoke("remove_book_epub", { id: book.id });
       }
     } catch (e) {
-      toast?.show(String(e), "error");
+      toast?.show(() => uiError(e), "error");
     }
     await onReload();
     clearSelection();
   }
 
   async function markUnread(books: BookMetadata[]) {
-    const target = books.length === 1 ? `"${displayTitle(books[0])}"` : `${books.length} books`;
-    if (!(await ask(`This will reset the bookmark and statistics for ${target}.`, {
-      title: "Mark Unread?",
+    const target = books.length === 1 ? `"${displayTitle(books[0])}"` : `${books.length} ${t("本书", "books")}`;
+    if (!(await ask(t(`将重置 ${target} 的书签和阅读统计。`, `This will reset the bookmark and statistics for ${target}.`), {
+      title: t("标记为未读？", "Mark Unread?"),
       kind: "warning",
-      okLabel: "Mark Unread",
-      cancelLabel: "Cancel",
+      okLabel: t("标记为未读", "Mark Unread"),
+      cancelLabel: t("取消", "Cancel"),
     }))) return;
     for (const book of books) {
       const sessions = await invoke<Sessions>("load_statistics", { folder: book.folder });
@@ -440,12 +444,12 @@
         Object.values(sessions).some((session) => session.value !== null));
     }));
     const unread = books.filter((_, index) => canMarkUnread[index]);
-    const unreadItem = { id: "mark-unread", text: "Unread", enabled: unread.length > 0, action: () => markUnread(unread) };
+    const unreadItem = { id: "mark-unread", text: t("未读", "Unread"), enabled: unread.length > 0, action: () => markUnread(unread) };
     if (books.length === 1 && isCompleted(books[0])) {
-      return [{ id: "completion-date", text: "Completion Date…", action: () => openCompletion(books) }, unreadItem];
+      return [{ id: "completion-date", text: t("读完日期…", "Completion Date…"), action: () => openCompletion(books) }, unreadItem];
     }
     const read = books.filter((book) => !book.epubRemoved && !isCompleted(book) && (book.hasBookInfo || (book.characterCount ?? 0) > 0));
-    return [{ id: "mark-read", text: "Read…", enabled: read.length > 0, action: () => openCompletion(read) }, unreadItem];
+    return [{ id: "mark-read", text: t("已读完…", "Read…"), enabled: read.length > 0, action: () => openCompletion(read) }, unreadItem];
   }
 
   let renameDialog = $state<HTMLDialogElement>();
@@ -503,24 +507,24 @@
     if (isSelecting) {
       if (!selectedIds.includes(book.id)) return;
       await popupMenu([
-        await Submenu.new({ text: "Move to", items: moveItems(selectedIds) }),
-        await Submenu.new({ text: "Mark as", items: await markItems(selectedBooks) }),
-        { id: "delete-selected", text: "Delete", action: deleteSelected },
+        await Submenu.new({ text: t("移至", "Move to"), items: moveItems(selectedIds) }),
+        await Submenu.new({ text: t("标记为", "Mark as"), items: await markItems(selectedBooks) }),
+        { id: "delete-selected", text: t("删除", "Delete"), action: deleteSelected },
       ]);
       return;
     }
     await popupMenu([
       ...(syncConfig.enableSync && !book.epub && !book.epubRemoved
-        ? [{ id: `download-${book.id}`, text: "Download", action: () => queueDownloads([book]) }]
+        ? [{ id: `download-${book.id}`, text: t("下载", "Download"), action: () => queueDownloads([book]) }]
         : []),
-      await Submenu.new({ text: "Move to", items: moveItems([book.id]) }),
-      await Submenu.new({ text: "Mark", items: await markItems([book]) }),
-      { id: `rename-${book.id}`, text: "Rename", action: () => openRename(book) },
-      { id: `author-${book.id}`, text: "Edit Author", action: () => openEditAuthor(book) },
+      await Submenu.new({ text: t("移至", "Move to"), items: moveItems([book.id]) }),
+      await Submenu.new({ text: t("标记为", "Mark"), items: await markItems([book]) }),
+      { id: `rename-${book.id}`, text: t("重命名", "Rename"), action: () => openRename(book) },
+      { id: `author-${book.id}`, text: t("编辑作者", "Edit Author"), action: () => openEditAuthor(book) },
       ...(shellConfig.showSeries
-        ? [{ id: `series-${book.id}`, text: "Edit Series", action: () => openEditSeries(book) }]
+        ? [{ id: `series-${book.id}`, text: t("编辑系列", "Edit Series"), action: () => openEditSeries(book) }]
         : []),
-      { id: `delete-${book.id}`, text: "Delete", action: () => deleteBooks([book], `Delete "${displayTitle(book)}"?`) },
+      { id: `delete-${book.id}`, text: t("删除", "Delete"), action: () => deleteBooks([book], t(`删除《${displayTitle(book)}》？`, `Delete "${displayTitle(book)}"?`)) },
     ]);
   }
 
@@ -633,7 +637,7 @@
 
 {#snippet characterTotal()}
   <span>
-    {formatNumber(shelfCharacters.read)} / {formatNumber(shelfCharacters.total)}<span class="hidden @2xl:inline">{" "}characters</span>
+    {formatNumber(shelfCharacters.read)} / {formatNumber(shelfCharacters.total)}<span class="hidden @2xl:inline">{" "}{t("字", "characters")}</span>
   </span>
 {/snippet}
 
@@ -714,7 +718,7 @@
     <Titlebar />
   {:else}
     <PageHeader
-      title={isSelecting ? `${selectedIds.length} Selected` : sourceTitle(source)}
+      title={isSelecting ? t(`已选 ${selectedIds.length} 本`, `${selectedIds.length} Selected`) : sourceTitle(source)}
       subtitle={!isSelecting && shelfCharacters.total > 0 && (shellConfig.bookshelfLayout === "List" || shellConfig.bookshelfShowCharacters)
         ? characterTotal
         : undefined}
@@ -723,31 +727,31 @@
         {#if isSelecting}
           <button class="btn btn-ghost btn-sm" disabled={selectedIds.length === 0} onclick={() => popupMenu(moveItems(selectedIds))}>
             <Folder class="size-4" />
-            Move to
+            {t("移至", "Move to")}
           </button>
           <button class="btn btn-ghost btn-sm" disabled={selectedIds.length === 0} onclick={async () => popupMenu(await markItems(selectedBooks))}>
             <CircleCheck class="size-4" />
-            Mark as
+            {t("标记为", "Mark as")}
           </button>
           <button class="btn btn-ghost btn-sm enabled:text-error" disabled={selectedIds.length === 0} onclick={deleteSelected}>
             <Trash2 class="size-4" />
-            Delete
+            {t("删除", "Delete")}
           </button>
           {#if canCustom && option === "Custom"}
             <button class="btn btn-ghost btn-sm" disabled={order.length === 0} onclick={resetOrder}>
               <RotateCcw class="size-4" />
-              Reset Order
+              {t("重置排序", "Reset Order")}
             </button>
           {/if}
-          <button class="btn btn-neutral btn-sm" onclick={clearSelection}>Done</button>
+          <button class="btn btn-neutral btn-sm" onclick={clearSelection}>{t("完成", "Done")}</button>
         {:else}
           <label class="input input-sm w-52 min-w-32">
             <Search class="size-4 text-base-content/50" />
-            <input type="search" placeholder="Search" autocomplete="off" spellcheck="false" bind:value={query} />
+            <input type="search" placeholder={t("搜索", "Search")} autocomplete="off" spellcheck="false" bind:value={query} />
           </label>
           <ViewMenu {option} {reversed} custom={canCustom} onpick={sortBy} />
-          <button class="btn btn-ghost btn-sm btn-square" title="Select" onclick={() => (isSelecting = true)}><ListChecks class="size-4" /></button>
-          <button class="btn btn-neutral btn-sm btn-square" onclick={onImport}>
+          <button class="btn btn-ghost btn-sm btn-square" title={t("选择", "Select")} onclick={() => (isSelecting = true)}><ListChecks class="size-4" /></button>
+          <button class="btn btn-neutral btn-sm btn-square" title={t("导入书籍", "Import books")} onclick={onImport}>
             <Plus class="size-4" />
           </button>
         {/if}
@@ -761,17 +765,17 @@
     <div
       class="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center text-sm text-base-content/60"
     >
-      No Books
+      {t("书库为空", "No Books")}
       {#if source.kind === "home"}
-        <button class="btn btn-neutral btn-sm" onclick={onImport}>
+        <button class="btn btn-neutral btn-sm" title={t("导入书籍", "Import books")} onclick={onImport}>
           <Plus class="size-4" />
-          Import
+          {t("导入", "Import")}
         </button>
       {/if}
     </div>
   {:else if visibleBooks.length === 0}
     <div class="flex flex-1 items-center justify-center px-6 text-center text-sm text-base-content/60">
-      No Results
+      {t("未找到结果", "No Results")}
     </div>
   {:else if shellConfig.bookshelfLayout === "List"}
     <div
@@ -783,11 +787,11 @@
       <table class="table table-sm table-pin-rows table-fixed [&_:is(th,td):first-child]:ps-5 [&_:is(th,td):last-child]:pe-5">
         <thead>
           <tr>
-            {@render sortHeader("Title", "Title")}
-            {@render sortHeader("Progress", "Progress", "w-1/4")}
-            {@render sortHeader("Characters", "Characters", "hidden w-40 text-right @3xl:table-cell")}
-            {@render sortHeader("Time Read", "Time Read", "w-28 text-right")}
-            {@render sortHeader("Last Read", "Recent", "w-36 text-right")}
+            {@render sortHeader(t("书名", "Title"), "Title")}
+            {@render sortHeader(t("进度", "Progress"), "Progress", "w-1/4")}
+            {@render sortHeader(t("字数", "Characters"), "Characters", "hidden w-40 text-right @3xl:table-cell")}
+            {@render sortHeader(t("阅读时长", "Time Read"), "Time Read", "w-28 text-right")}
+            {@render sortHeader(t("上次阅读", "Last Read"), "Recent", "w-36 text-right")}
           </tr>
         </thead>
         <tbody use:sort.container>
@@ -854,10 +858,10 @@
 
   <dialog class="modal" bind:this={newShelfDialog}>
     <div class="modal-box">
-      <h3 class="mb-4 text-base font-semibold">New Shelf</h3>
+      <h3 class="mb-4 text-base font-semibold">{t("新建书架", "New Shelf")}</h3>
       <input
         class="input w-full"
-        placeholder="Shelf name"
+        placeholder={t("书架名称", "Shelf name")}
         bind:value={newShelfName}
         onkeydown={(e) => {
           if (e.key === "Enter") saveNewShelf();
@@ -865,22 +869,22 @@
       />
       <div class="modal-action">
         <form method="dialog">
-          <button class="btn btn-sm">Cancel</button>
+          <button class="btn btn-sm">{t("取消", "Cancel")}</button>
         </form>
-        <button class="btn btn-neutral btn-sm" disabled={newShelfName.trim() === ""} onclick={saveNewShelf}>Create</button>
+        <button class="btn btn-neutral btn-sm" disabled={newShelfName.trim() === ""} onclick={saveNewShelf}>{t("创建", "Create")}</button>
       </div>
     </div>
     <form method="dialog" class="modal-backdrop">
-      <button>close</button>
+      <button>{t("关闭", "close")}</button>
     </form>
   </dialog>
 
   <dialog class="modal" bind:this={renameDialog}>
     <div class="modal-box">
-      <h3 class="mb-4 text-base font-semibold">Rename</h3>
+      <h3 class="mb-4 text-base font-semibold">{t("重命名", "Rename")}</h3>
       <input
         class="input w-full"
-        placeholder="Title"
+        placeholder={t("书名", "Title")}
         bind:value={renameText}
         onkeydown={(e) => {
           if (e.key === "Enter") saveRename();
@@ -888,22 +892,22 @@
       />
       <div class="modal-action">
         <form method="dialog">
-          <button class="btn btn-sm">Cancel</button>
+          <button class="btn btn-sm">{t("取消", "Cancel")}</button>
         </form>
-        <button class="btn btn-neutral btn-sm" onclick={saveRename}>Save</button>
+        <button class="btn btn-neutral btn-sm" onclick={saveRename}>{t("保存", "Save")}</button>
       </div>
     </div>
     <form method="dialog" class="modal-backdrop">
-      <button>close</button>
+      <button>{t("关闭", "close")}</button>
     </form>
   </dialog>
 
   <dialog class="modal" bind:this={authorDialog}>
     <div class="modal-box">
-      <h3 class="mb-4 text-base font-semibold">Edit Author</h3>
+      <h3 class="mb-4 text-base font-semibold">{t("编辑作者", "Edit Author")}</h3>
       <input
         class="input w-full"
-        placeholder="Author"
+        placeholder={t("作者", "Author")}
         bind:value={authorText}
         onkeydown={(e) => {
           if (e.key === "Enter") saveAuthor();
@@ -911,22 +915,22 @@
       />
       <div class="modal-action">
         <form method="dialog">
-          <button class="btn btn-sm">Cancel</button>
+          <button class="btn btn-sm">{t("取消", "Cancel")}</button>
         </form>
-        <button class="btn btn-neutral btn-sm" onclick={saveAuthor}>Save</button>
+        <button class="btn btn-neutral btn-sm" onclick={saveAuthor}>{t("保存", "Save")}</button>
       </div>
     </div>
     <form method="dialog" class="modal-backdrop">
-      <button>close</button>
+      <button>{t("关闭", "close")}</button>
     </form>
   </dialog>
 
   <dialog class="modal" bind:this={seriesDialog}>
     <div class="modal-box">
-      <h3 class="mb-4 text-base font-semibold">Edit Series</h3>
+      <h3 class="mb-4 text-base font-semibold">{t("编辑系列", "Edit Series")}</h3>
       <input
         class="input w-full"
-        placeholder="Series"
+        placeholder={t("系列", "Series")}
         bind:value={seriesText}
         onkeydown={(e) => {
           if (e.key === "Enter") saveEditSeries();
@@ -934,19 +938,19 @@
       />
       <div class="modal-action">
         <form method="dialog">
-          <button class="btn btn-sm">Cancel</button>
+          <button class="btn btn-sm">{t("取消", "Cancel")}</button>
         </form>
-        <button class="btn btn-neutral btn-sm" onclick={saveEditSeries}>Save</button>
+        <button class="btn btn-neutral btn-sm" onclick={saveEditSeries}>{t("保存", "Save")}</button>
       </div>
     </div>
     <form method="dialog" class="modal-backdrop">
-      <button>close</button>
+      <button>{t("关闭", "close")}</button>
     </form>
   </dialog>
 
   <dialog class="modal" bind:this={completionDialog}>
     <div class="modal-box flex flex-col gap-4">
-      <h3 class="text-base font-semibold">Mark as Read</h3>
+      <h3 class="text-base font-semibold">{t("标记为已读完", "Mark as Read")}</h3>
       {#if completionBooks.length === 1}
         {@const book = completionBooks[0]}
         <div class="flex min-w-0 items-center gap-3">
@@ -961,35 +965,38 @@
           </div>
         </div>
       {:else}
-        <p class="text-sm text-base-content/60">{completionBooks.length} books</p>
+        <p class="text-sm text-base-content/60">{completionBooks.length} {t("本书", "books")}</p>
       {/if}
 
       {#if completionSize !== null}
         <div class="flex flex-col gap-1">
-          <SettingToggle label={completionBooks.length === 1 ? "Delete EPUB" : "Delete EPUBs"} bind:checked={completionRemove} onchange={() => {}} />
+          <SettingToggle label={t("删除 EPUB 文件", completionBooks.length === 1 ? "Delete EPUB" : "Delete EPUBs")} bind:checked={completionRemove} onchange={() => {}} />
           <span class="text-xs text-base-content/60">
-            Frees {formatSize(completionSize)} on this device{syncConfig.enableSync ? " and on Google Drive" : ""}.
+            {t(
+            `将在本机${syncConfig.enableSync ? "和 Google Drive" : ""}释放 ${formatSize(completionSize)} 空间。`,
+            `Frees ${formatSize(completionSize)} on this device${syncConfig.enableSync ? " and on Google Drive" : ""}.`,
+          )}
           </span>
         </div>
       {/if}
 
-      <SettingToggle label="Unknown Date" bind:checked={completionUnknown} onchange={() => {}} />
+      <SettingToggle label={t("日期未知", "Unknown Date")} bind:checked={completionUnknown} onchange={() => {}} />
       {#if !completionUnknown}
         <label class="flex items-center justify-between gap-3 text-sm">
-          Completion Date
+          {t("读完日期", "Completion Date")}
           <input type="date" class="input input-sm w-44" max={today} bind:value={completionDay} />
         </label>
       {/if}
 
       <div class="modal-action mt-0">
         <form method="dialog">
-          <button class="btn btn-sm">Cancel</button>
+          <button class="btn btn-sm">{t("取消", "Cancel")}</button>
         </form>
-        <button class="btn btn-neutral btn-sm" disabled={!completionUnknown && !completionDay} onclick={saveCompletion}>Done</button>
+        <button class="btn btn-neutral btn-sm" disabled={!completionUnknown && !completionDay} onclick={saveCompletion}>{t("完成", "Done")}</button>
       </div>
     </div>
     <form method="dialog" class="modal-backdrop">
-      <button>close</button>
+      <button>{t("关闭", "close")}</button>
     </form>
   </dialog>
 </div>

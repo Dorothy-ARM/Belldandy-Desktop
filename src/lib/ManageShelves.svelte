@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n.svelte";
   import { ask } from "@tauri-apps/plugin-dialog";
   import { Eye, EyeOff, Menu, Pencil, Plus, Trash2 } from "@lucide/svelte";
   import SettingToggle from "./SettingToggle.svelte";
@@ -21,7 +22,7 @@
   const sort = new Sortable({ list: () => shelves.list, commit: moveShelves });
 
   export async function removeShelf(name: string) {
-    if (!(await ask(`Delete "${name}"?`, { kind: "warning", okLabel: "Delete", cancelLabel: "Cancel" }))) return;
+    if (!(await ask(t(`删除书架“${name}”？`, `Delete "${name}"?`), { kind: "warning", okLabel: t("删除", "Delete"), cancelLabel: t("取消", "Cancel") }))) return;
     await deleteShelf(name);
     setHidden(name, false);
   }
@@ -62,19 +63,19 @@
 
 <dialog class="modal" bind:this={dialog}>
   <div class="modal-box flex flex-col gap-5">
-    <h3 class="text-base font-semibold">Manage Shelves</h3>
+    <h3 class="text-base font-semibold">{t("管理书架", "Manage Shelves")}</h3>
 
-    <SettingToggle label="Series Shelves" bind:checked={shellConfig.showSeries} onchange={saveShellConfig} />
-    <SettingToggle label="Author Shelves" bind:checked={shellConfig.showAuthors} onchange={saveShellConfig} />
-    <SettingToggle label="Completed Shelf" bind:checked={shellConfig.showCompleted} onchange={saveShellConfig} />
+    <SettingToggle label={t("按系列分组", "Series Shelves")} bind:checked={shellConfig.showSeries} onchange={saveShellConfig} />
+    <SettingToggle label={t("按作者分组", "Author Shelves")} bind:checked={shellConfig.showAuthors} onchange={saveShellConfig} />
+    <SettingToggle label={t("显示已读完书架", "Completed Shelf")} bind:checked={shellConfig.showCompleted} onchange={saveShellConfig} />
 
     <div class="flex flex-col gap-2">
-      <h4 class="text-xs font-medium uppercase tracking-wide text-base-content/60">Shelves</h4>
+      <h4 class="text-xs font-medium uppercase tracking-wide text-base-content/60">{t("书架", "Shelves")}</h4>
       {#if shelves.list.length === 0}
         <div
           class="flex h-12 items-center justify-center rounded-box border border-base-300 text-sm text-base-content/60"
         >
-          No Shelves
+          {t("暂无书架", "No Shelves")}
         </div>
       {:else}
         <ul class="list rounded-box border border-base-300" use:sort.container>
@@ -85,7 +86,7 @@
               <span class="text-xs tabular-nums text-base-content/50">{shelf.bookIds.length}</span>
               <button
                 class="btn btn-ghost btn-xs btn-square text-base-content/50"
-                onclick={() => setHidden(shelf.name, !hidden)}
+                title={hidden ? t("显示书架", "Show shelf") : t("隐藏书架", "Hide shelf")} onclick={() => setHidden(shelf.name, !hidden)}
               >
                 {#if hidden}
                   <EyeOff class="size-4" />
@@ -95,13 +96,13 @@
               </button>
               <button
                 class="btn btn-ghost btn-xs btn-square text-base-content/50"
-                onclick={() => openRename(shelf.name)}
+                title={t("重命名书架", "Rename shelf")} onclick={() => openRename(shelf.name)}
               >
                 <Pencil class="size-4" />
               </button>
               <button
                 class="btn btn-ghost btn-xs btn-square text-base-content/50"
-                onclick={() => removeShelf(shelf.name)}
+                title={t("删除书架", "Delete shelf")} onclick={() => removeShelf(shelf.name)}
               >
                 <Trash2 class="size-4" />
               </button>
@@ -120,11 +121,11 @@
     </div>
 
     <div class="flex flex-col gap-2">
-      <h4 class="text-xs font-medium uppercase tracking-wide text-base-content/60">Add Shelf</h4>
+      <h4 class="text-xs font-medium uppercase tracking-wide text-base-content/60">{t("添加书架", "Add Shelf")}</h4>
       <div class="join">
         <input
           class="input input-sm join-item w-full"
-          placeholder="Shelf name"
+          placeholder={t("书架名称", "Shelf name")}
           bind:value={newShelfName}
           onkeydown={(e) => {
             if (e.key === "Enter") add();
@@ -132,7 +133,7 @@
         />
         <button
           class="btn btn-neutral btn-sm join-item"
-          onclick={add}
+          title={t("添加书架", "Add shelf")} onclick={add}
           disabled={newShelfName.trim() === ""}
         >
           <Plus class="size-4" />
@@ -142,21 +143,21 @@
 
     <div class="modal-action mt-0">
       <form method="dialog">
-        <button class="btn btn-sm">Done</button>
+        <button class="btn btn-sm">{t("完成", "Done")}</button>
       </form>
     </div>
   </div>
   <form method="dialog" class="modal-backdrop">
-    <button>close</button>
+    <button>{t("关闭", "close")}</button>
   </form>
 </dialog>
 
 <dialog class="modal" bind:this={renameDialog}>
   <div class="modal-box">
-    <h3 class="mb-4 text-base font-semibold">Rename Shelf</h3>
+    <h3 class="mb-4 text-base font-semibold">{t("重命名书架", "Rename Shelf")}</h3>
     <input
       class="input w-full"
-      placeholder="Shelf name"
+      placeholder={t("书架名称", "Shelf name")}
       bind:value={renameText}
       onkeydown={(e) => {
         if (e.key === "Enter") saveRename();
@@ -164,12 +165,12 @@
     />
     <div class="modal-action">
       <form method="dialog">
-        <button class="btn btn-sm">Cancel</button>
+        <button class="btn btn-sm">{t("取消", "Cancel")}</button>
       </form>
-      <button class="btn btn-neutral btn-sm" disabled={!canRename} onclick={saveRename}>Save</button>
+      <button class="btn btn-neutral btn-sm" disabled={!canRename} onclick={saveRename}>{t("保存", "Save")}</button>
     </div>
   </div>
   <form method="dialog" class="modal-backdrop">
-    <button>close</button>
+    <button>{t("关闭", "close")}</button>
   </form>
 </dialog>

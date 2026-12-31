@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { uiError } from "./uiError";
+  import { t, uiLabel } from "./i18n.svelte";
   import { Channel, invoke } from "@tauri-apps/api/core";
   import { ask, open } from "@tauri-apps/plugin-dialog";
   import { isWindows } from "./platform";
@@ -62,7 +64,7 @@
 
   async function pickFile() {
     const extensions = useAudio ? ["mp3", "m4b", "m4a", "mp4"] : ["srt", "txt"];
-    const result = await open({ filters: [{ name: useAudio ? "Audio" : "Subtitles", extensions }] });
+    const result = await open({ filters: [{ name: useAudio ? t("音频", "Audio") : t("字幕", "Subtitles"), extensions }] });
     if (!result) return;
     if (useAudio) audioFile = result;
     else subtitleFile = result;
@@ -97,11 +99,11 @@
 
   async function clearTranscript() {
     if (
-      !(await ask("Only clears transcription data, match is kept.", {
-        title: "Clear transcription?",
+      !(await ask(t("仅清除转写数据，保留匹配结果。", "Only clears transcription data, match is kept."), {
+        title: t("清除转写？", "Clear transcription?"),
         kind: "warning",
-        okLabel: "Clear",
-        cancelLabel: "Cancel",
+        okLabel: t("清除", "Clear"),
+        cancelLabel: t("取消", "Cancel"),
       }))
     )
       return;
@@ -113,15 +115,15 @@
   function progressLabel(progress: Progress | null): string {
     switch (progress?.state) {
       case "downloading":
-        return `Downloading model… ${Math.floor(progress.fraction * 100)}%`;
+        return `${t("正在下载模型…", "Downloading model…")} ${Math.floor(progress.fraction * 100)}%`;
       case "transcribing":
-        return `Transcribing ${timeString(progress.through)} / ${timeString(progress.duration)}`;
+        return `${t("正在转写", "Transcribing")} ${timeString(progress.through)} / ${timeString(progress.duration)}`;
       case "rechecking":
-        return `Rechecking gaps ${progress.done} / ${progress.total}`;
+        return `${t("正在复查缺漏", "Rechecking gaps")} ${progress.done} / ${progress.total}`;
       case "aligning":
-        return "Aligning…";
+        return t("正在对齐…", "Aligning…");
       default:
-        return "Matching…";
+        return t("正在匹配…", "Matching…");
     }
   }
 
@@ -143,7 +145,7 @@
 
 <dialog class="modal" bind:this={dialog} onclose={pause}>
   <div class="modal-box">
-    <h3 class="mb-4 text-base font-semibold">Match</h3>
+    <h3 class="mb-4 text-base font-semibold">{t("匹配", "Match")}</h3>
     <div class="flex flex-col gap-4">
       <div class="join w-full">
         <button
@@ -151,24 +153,24 @@
           disabled={isMatching}
           onclick={() => (useAudio = false)}
         >
-          Subtitles
+          {t("字幕", "Subtitles")}
         </button>
         <button
           class="btn join-item btn-sm flex-1 {useAudio ? 'btn-active' : ''}"
           disabled={!canTranscribe || isMatching}
           onclick={() => (useAudio = true)}
         >
-          Transcription
+          {t("转写", "Transcription")}
         </button>
       </div>
 
       {#if transcriberStatus === "unsupportedCpu"}
-        <span class="text-sm text-base-content/60">Transcription requires a CPU with AVX2 and FMA.</span>
+        <span class="text-sm text-base-content/60">{t("转写需要支持 AVX2 和 FMA 的处理器。", "Transcription requires a CPU with AVX2 and FMA.")}</span>
       {/if}
 
       {#if isWindows && useAudio}
         <div class="flex items-center justify-between gap-3">
-          <span class="text-sm">Performance</span>
+          <span class="text-sm">{t("性能", "Performance")}</span>
           <div class="join">
             {#each ["Low", "Balanced", "Maximum"] as label, index (label)}
               <button
@@ -179,7 +181,7 @@
                   saveSasayakiConfig();
                 }}
               >
-                {label}
+                {uiLabel(label)}
               </button>
             {/each}
           </div>
@@ -187,8 +189,8 @@
       {/if}
 
       <div class="flex items-center justify-between gap-3">
-        <span class="min-w-0 truncate text-sm">{file ? fileName(file) : "No file selected"}</span>
-        <button class="btn btn-outline btn-sm" onclick={pickFile} disabled={isMatching}>Open</button>
+        <span class="min-w-0 truncate text-sm">{file ? fileName(file) : t("未选择文件", "No file selected")}</span>
+        <button class="btn btn-outline btn-sm" onclick={pickFile} disabled={isMatching}>{t("打开", "Open")}</button>
       </div>
 
       {#if isMatching}
@@ -198,36 +200,36 @@
             <span class="text-sm tabular-nums">{progressLabel(progress)}</span>
             {#if (progress?.state === "transcribing" || progress?.state === "rechecking") && progress.remaining !== null}
               <span class="text-xs text-base-content/60">
-                {progress.remaining < 60 ? "less than 1 min left" : `about ${Math.ceil(progress.remaining / 60)} min left`}
+                {progress.remaining < 60 ? t("剩余不足 1 分钟", "less than 1 min left") : t(`约剩 ${Math.ceil(progress.remaining / 60)} 分钟`, `about ${Math.ceil(progress.remaining / 60)} min left`)}
               </span>
             {/if}
           </div>
         </div>
         {#if useAudio}
-          <button class="btn btn-sm" onclick={pause}>Pause</button>
+          <button class="btn btn-sm" onclick={pause}>{t("暂停", "Pause")}</button>
         {/if}
       {:else}
         <button class="btn btn-neutral btn-sm" onclick={start} disabled={!file}>
-          {resumable ? "Resume" : "Match"}
+          {resumable ? t("继续", "Resume") : t("匹配", "Match")}
         </button>
       {/if}
 
       {#if matchError}
-        <span class="select-text text-sm text-error">{matchError}</span>
+        <span class="select-text text-sm text-error">{uiError(matchError)}</span>
       {/if}
 
       {#if matchData || transcript}
         <div class="flex flex-col gap-2 border-t border-base-300 pt-3">
-          <span class="text-xs text-base-content/60">Current Match</span>
+          <span class="text-xs text-base-content/60">{t("当前匹配", "Current Match")}</span>
           {#if matchData && characterCount > 0}
             <div class="flex items-center justify-between gap-2 text-sm">
-              <span>Coverage</span>
+              <span>{t("覆盖率", "Coverage")}</span>
               <span class="font-semibold tabular-nums">{coverage(matchData)}</span>
             </div>
           {/if}
           {#if transcript && transcript.duration > 0}
             <div class="flex items-center justify-between gap-2 text-sm">
-              <span>Transcribed</span>
+              <span>{t("已转写", "Transcribed")}</span>
               <span class="font-semibold tabular-nums">
                 {timeString(transcript.through)} / {timeString(transcript.duration)}
               </span>
@@ -235,7 +237,7 @@
           {/if}
           {#if transcript}
             <button class="btn btn-ghost btn-sm text-error" onclick={clearTranscript} disabled={isMatching}>
-              Clear Transcription
+              {t("清除转写", "Clear Transcription")}
             </button>
           {/if}
         </div>
@@ -243,11 +245,11 @@
     </div>
     <div class="modal-action">
       <form method="dialog">
-        <button class="btn btn-sm">Done</button>
+        <button class="btn btn-sm">{t("完成", "Done")}</button>
       </form>
     </div>
   </div>
   <form method="dialog" class="modal-backdrop">
-    <button>close</button>
+    <button>{t("关闭", "close")}</button>
   </form>
 </dialog>

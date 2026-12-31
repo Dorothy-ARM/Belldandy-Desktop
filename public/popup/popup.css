@@ -31,6 +31,13 @@ body {
     touch-action: pan-y;
 }
 
+body[data-profile="en"] {
+    font-family: "Segoe UI Variable Text", "Segoe UI", "PingFang SC",
+        "HarmonyOS Sans SC", "MiSans", "Noto Sans SC", "Microsoft YaHei UI",
+        "Noto Sans JP", sans-serif !important;
+    text-rendering: optimizeLegibility;
+}
+
 body {
     overflow-x: hidden;
     padding: 0 calc(8px * var(--popup-scale));

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { uiError } from "./uiError";
+  import { t } from "./i18n.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { Search } from "@lucide/svelte";
   import type { BookSearchResult } from "./types";
@@ -36,18 +38,18 @@
 </script>
 
 <form class="flex gap-2 p-4" onsubmit={(e) => { e.preventDefault(); query = input.trim(); }}>
-  <input type="search" class="input input-sm min-w-0 flex-1" placeholder="Search book" bind:value={input} bind:this={searchInput} oninput={(e) => { if (!e.currentTarget.value) query = ""; }} />
-  <button class="btn btn-ghost btn-sm btn-square" title="Search"><Search class="size-4" /></button>
+  <input type="search" class="input input-sm min-w-0 flex-1" placeholder={t("书内搜索", "Search book")} bind:value={input} bind:this={searchInput} oninput={(e) => { if (!e.currentTarget.value) query = ""; }} />
+  <button class="btn btn-ghost btn-sm btn-square" title={t("搜索", "Search")}><Search class="size-4" /></button>
 </form>
 
 {#if query}
   <div class="min-h-0 flex-1 overflow-y-auto">
     {#if error}
-      <p class="select-text px-4 py-3 text-sm text-error">{error}</p>
+      <p class="select-text px-4 py-3 text-sm text-error">{uiError(error)}</p>
     {:else if results === null}
       <div class="flex justify-center p-6"><span class="loading loading-spinner loading-sm"></span></div>
     {:else if results.length === 0}
-      <p class="px-4 py-6 text-center text-sm text-base-content/60">No Results for “{query}”</p>
+      <p class="px-4 py-6 text-center text-sm text-base-content/60">{t(`未找到与“${query}”匹配的结果`, `No Results for “${query}”`)}</p>
     {:else}
       <ul>
         {#each results as result, i (i)}

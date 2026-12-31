@@ -28,6 +28,56 @@ let lastSelection = '';
 let currentDictionaryMedia = null;
 let selectedDictionaries = {};
 
+// The parent translates UI strings. Change labels in place to preserve selections and scroll.
+let popupLabels = {};
+
+function setPopupLocale(locale, labels) {
+    if (popupLabels.back && document.documentElement.lang === locale) return;
+    document.documentElement.lang = locale;
+    popupLabels = labels;
+    document.getElementById('nav-back').title = labels.back;
+    document.getElementById('nav-forward').title = labels.forward;
+    document.getElementById('popup-close').title = labels.close;
+    document.querySelector('.overlay-close').title = labels.close;
+    refreshPopupLabels();
+}
+
+function refreshPopupLabels() {
+    document.querySelectorAll('.button-slot').forEach(updateSlotTitle);
+    document.querySelectorAll('.bd-sense-pick').forEach(updateSenseTitle);
+    document.querySelectorAll('.bd-sense-dir-btn').forEach(btn => btn.title = popupLabels.directory);
+    document.querySelectorAll('[data-bd-label]').forEach(node => {
+        node.textContent = popupLabels[node.dataset.bdLabel];
+    });
+    const input = document.querySelector('.bd-sense-dir-header input');
+    if (input) {
+        input.placeholder = directoryPlaceholder(input.dataset.dictionary, input.dataset.count);
+        document.querySelector('.bd-sense-dir-close').title = popupLabels.close;
+    }
+}
+
+function updateSlotTitle(slot) {
+    const { kind, state, slotIndex } = slot.dataset;
+    if (kind === 'audio') {
+        slot.title = state === 'error' ? popupLabels.audioError : popupLabels.play;
+        return;
+    }
+    const label = kind === 'note' ? popupLabels.note
+        : state === 'error' ? popupLabels.checkError
+        : state === 'duplicate' ? popupLabels.duplicate : popupLabels.mine;
+    slot.title = window.cardFormatCount > 1 ? `${label} · ${Number(slotIndex) + 1}` : label;
+}
+
+function updateSenseTitle(btn) {
+    const selected = btn.parentElement.classList.contains('bd-sense-selected');
+    btn.title = selected ? popupLabels.selected : popupLabels.select;
+    btn.setAttribute('aria-pressed', String(selected));
+}
+
+function directoryPlaceholder(dictName, count) {
+    return `${dictName} · ${popupLabels.filter} (${count})…`;
+}
+
 function el(tag, props = {}, children = []) {
     const element = document.createElement(tag);
     for (const [key, value] of Object.entries(props)) {
@@ -1076,7 +1126,7 @@ function createHarmonicFrequencyTag(frequencies) {
     const rank = getFrequencyHarmonicRank(frequencies);
     return el('span', { className: 'frequency-group harmonic-frequency' }, [
         el('span', { className: 'frequency-dict-label' }, [
-            el('span', { className: 'frequency-dict-label-text', textContent: 'Average' })
+            el('span', { className: 'frequency-dict-label-text', 'data-bd-label': 'average', textContent: popupLabels.average })
         ]),
         el('span', { className: 'frequency-values', textContent: rank })
     ]);
@@ -1464,12 +1514,12 @@ async function fetchAudioList(entryIndex) {
     const seen = new Set();
     for (const source of sources) {
         const entries = await fetchAudioSources(source.url, entry.expression, entry.reading);
-        const sourceName = source.name || 'Audio';
         for (const item of entries) {
             if (seen.has(item.url)) continue;
             seen.add(item.url);
             list.push({
-                name: item.name ? `${sourceName}: ${item.name}` : sourceName,
+                sourceName: source.name,
+                name: item.name,
                 url: item.url
             });
         }
@@ -1483,8 +1533,10 @@ async function getAudioMenu(entryIndex) {
     const counts = {};
     return {
         names: list.map(item => {
-            counts[item.name] = (counts[item.name] || 0) + 1;
-            return counts[item.name] > 1 ? `${item.name} ${counts[item.name]}` : item.name;
+            const source = item.sourceName === 'Local' ? popupLabels.local : item.sourceName || popupLabels.audio;
+            const name = item.name ? `${source}: ${item.name}` : source;
+            counts[name] = (counts[name] || 0) + 1;
+            return counts[name] > 1 ? `${name} ${counts[name]}` : name;
         }),
         selected: list.findIndex(item => item.url === audioUrls[entryIndex])
     };
@@ -1523,7 +1575,7 @@ function reportButtonRects() {
 }
 
 function createButtonSlot(kind, entryIndex, slotIndex, enabled = true, hidden = false) {
-    return el('span', {
+    const slot = el('span', {
         className: 'button-slot',
         hidden,
         'data-kind': kind,
@@ -1531,6 +1583,8 @@ function createButtonSlot(kind, entryIndex, slotIndex, enabled = true, hidden = 
         'data-slot-index': slotIndex,
         'data-enabled': String(enabled)
     });
+    updateSlotTitle(slot);
+    return slot;
 }
 
 function getButtonSlot(kind, entryIndex, slotIndex) {
@@ -1543,7 +1597,7 @@ function getButtonSlots(kind, entryIndex) {
 
 function updateButtonSlot(slot, changes) {
     if (!slot || !slot.isConnected) { return; }
-    if ('state' in changes) { slot.dataset.state = changes.state; }
+    if ('state' in changes) { slot.dataset.state = changes.state; updateSlotTitle(slot); }
     if ('enabled' in changes) { slot.dataset.enabled = String(changes.enabled); }
     if ('hidden' in changes) { slot.hidden = changes.hidden; }
     requestAnimationFrame(reportButtonRects);
@@ -1873,8 +1927,10 @@ function openSenseDirectoryOverlay(dictName, details, senseNodes) {
     document.getElementById('bd-sense-dir-overlay')?.remove();
     const overlay = el('div', { id: 'bd-sense-dir-overlay' });
     const header = el('div', { className: 'bd-sense-dir-header' });
-    const input = el('input', { type: 'search', placeholder: `${dictName} · 筛选义项 (${senseNodes.length})…` });
-    const closeBtn = el('button', { type: 'button', className: 'bd-sense-dir-close', textContent: '✕' });
+    const input = el('input', { type: 'search', placeholder: directoryPlaceholder(dictName, senseNodes.length) });
+    input.dataset.dictionary = dictName;
+    input.dataset.count = String(senseNodes.length);
+    const closeBtn = el('button', { type: 'button', title: popupLabels.close, className: 'bd-sense-dir-close', textContent: '✕' });
     closeBtn.addEventListener('click', () => overlay.remove());
     header.append(input, closeBtn);
 
@@ -1905,6 +1961,9 @@ function openSenseDirectoryOverlay(dictName, details, senseNodes) {
             });
             list.appendChild(row);
         }
+        if (!list.childElementCount) {
+            list.appendChild(el('div', { 'data-bd-label': 'noMatches', textContent: popupLabels.noMatches }));
+        }
     };
     input.addEventListener('input', () => renderList(input.value));
     input.addEventListener('keydown', (e) => {
@@ -1930,7 +1989,8 @@ function enhanceEnglishSensePicker(details, summary, dictWrapper, dictName, entr
             type: 'button',
             className: 'bd-sense-pick',
             textContent: String(i + 1),
-            title: '点击选中此条释义写入 Anki SelectionText',
+            title: popupLabels.select,
+            'aria-pressed': 'false',
         });
         btn.addEventListener('pointerdown', (e) => e.stopPropagation());
         btn.addEventListener('mouseup', (e) => e.stopPropagation());
@@ -1939,13 +1999,15 @@ function enhanceEnglishSensePicker(details, summary, dictWrapper, dictName, entr
             e.stopPropagation();
             const entryRoot = details.closest('.entry');
             const alreadySelected = senseNode.classList.contains('bd-sense-selected');
-            entryRoot?.querySelectorAll('.bd-sense-item.bd-sense-selected').forEach((n) =>
-                n.classList.remove('bd-sense-selected'),
-            );
+            entryRoot?.querySelectorAll('.bd-sense-item.bd-sense-selected').forEach((node) => {
+                node.classList.remove('bd-sense-selected');
+                updateSenseTitle(node.querySelector('.bd-sense-pick'));
+            });
             if (alreadySelected) {
                 delete window.belldandySelectedSenses[entryIdx];
             } else {
                 senseNode.classList.add('bd-sense-selected');
+                updateSenseTitle(btn);
                 window.belldandySelectedSenses[entryIdx] = serializeSelectedSenseHtml(senseNode, dictName);
             }
         });
@@ -1957,7 +2019,7 @@ function enhanceEnglishSensePicker(details, summary, dictWrapper, dictName, entr
             type: 'button',
             className: 'bd-sense-dir-btn',
             textContent: `≡ ${senses.length}`,
-            title: '打开义项速跳目录',
+            title: popupLabels.directory,
         });
         dirBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
         dirBtn.addEventListener('pointerup', (e) => e.stopPropagation());
@@ -2027,13 +2089,13 @@ function buildKanjiEntry(data) {
         const content = el('div', { className: 'glossary-content' });
         if (e.onyomi) {
             content.appendChild(el('div', {}, [
-                el('span', { className: 'kanji-reading-label', textContent: '音' }),
+                el('span', { className: 'kanji-reading-label', 'data-bd-label': 'onReading', textContent: popupLabels.onReading }),
                 document.createTextNode(e.onyomi)
             ]));
         }
         if (e.kunyomi) {
             content.appendChild(el('div', {}, [
-                el('span', { className: 'kanji-reading-label', textContent: '訓' }),
+                el('span', { className: 'kanji-reading-label', 'data-bd-label': 'kunReading', textContent: popupLabels.kunReading }),
                 document.createTextNode(e.kunyomi)
             ]));
         }
@@ -2091,6 +2153,7 @@ function restore(s) {
     const container = document.getElementById('entries-container');
     navigationIndex = s.navigationIndex;
     container.replaceChildren(...s.nodes);
+    refreshPopupLabels();
     window.lookupEntries = s.lookupEntries;
     window.entryCount = s.entryCount;
     audioUrls = {};

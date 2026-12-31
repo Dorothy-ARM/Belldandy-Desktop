@@ -50,8 +50,8 @@
       <button
         class="{item} text-xs font-semibold tracking-wide"
         data-tip={activeProfile.id === "en"
-          ? t("当前：English Profile（点击切换日语）", "Profile: English (click for Japanese)")
-          : t("当前：日本語 Profile（点击切换英语）", "Profile: Japanese (click for English)")}
+          ? t("当前为英语，点击切换到日语", "Profile: English (click for Japanese)")
+          : t("当前为日语，点击切换到英语", "Profile: Japanese (click for English)")}
         onclick={toggleProfile}
       >
         <span class="rounded-md border border-base-content/20 px-1.5 py-0.5 text-[11px] leading-none">

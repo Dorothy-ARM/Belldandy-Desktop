@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t, uiLabel } from "./i18n.svelte";
   import { ChevronDown, ChevronRight } from "@lucide/svelte";
   import { colorAlpha, colorHex, sasayakiConfig, saveSasayakiConfig, withAlpha } from "./sasayakiConfig.svelte";
   import SettingGroup from "./SettingGroup.svelte";
@@ -12,52 +13,52 @@
 
   let showColors = $state(false);
 
-  const themes = [
-    ["Light Theme", "sasayakiTextColor", "sasayakiBackgroundColor", "sasayakiUnderlineColor"],
-    ["Dark Theme", "sasayakiDarkTextColor", "sasayakiDarkBackgroundColor", "sasayakiDarkUnderlineColor"],
-  ] as const;
+  const themes = $derived([
+    [t("浅色主题", "Light Theme"), "sasayakiTextColor", "sasayakiBackgroundColor", "sasayakiUnderlineColor"],
+    [t("深色主题", "Dark Theme"), "sasayakiDarkTextColor", "sasayakiDarkBackgroundColor", "sasayakiDarkUnderlineColor"],
+  ] as const);
 
   type Theme = (typeof themes)[number];
 
   const underline = $derived(sasayakiConfig.sasayakiHighlightStyle === "Underline");
 
   function colorRows([, text, background, line]: Theme): [string, Theme[1 | 2 | 3]][] {
-    return [["Text Color", text], underline ? ["Underline Color", line] : ["Background Color", background]];
+    return [[t("文字颜色", "Text Color"), text], underline ? [t("下划线颜色", "Underline Color"), line] : [t("背景颜色", "Background Color"), background]];
   }
 </script>
 
 {#snippet settings()}
   <SettingToggle
-    label="Auto-Scroll"
+    label={t("自动滚动", "Auto-Scroll")}
     {compact}
     bind:checked={sasayakiConfig.sasayakiAutoScroll}
     onchange={saveSasayakiConfig}
   />
   <SettingToggle
-    label="Auto-Pause on Lookup"
+    label={t("查词时暂停", "Auto-Pause on Lookup")}
     {compact}
     bind:checked={sasayakiConfig.sasayakiAutoPause}
     onchange={saveSasayakiConfig}
   />
   <SettingToggle
-    label="Pause on Images"
+    label={t("遇到图片时暂停", "Pause on Images")}
     {compact}
     bind:checked={sasayakiConfig.sasayakiImagePause}
     onchange={saveSasayakiConfig}
   />
   {#if sasayakiConfig.sasayakiImagePause}
     <SettingStepper
-      label="Pause Duration"
+      label={t("暂停时长", "Pause Duration")}
       {compact}
       bind:value={sasayakiConfig.sasayakiImagePauseDuration}
-      suffix="s"
+      suffix={t("秒", "s")}
       min={1}
       max={30}
       onchange={saveSasayakiConfig}
     />
   {/if}
   <SettingToggle
-    label="Track Statistics in Background"
+    label={t("在后台统计阅读数据", "Track Statistics in Background")}
     {compact}
     bind:checked={sasayakiConfig.sasayakiBackgroundStatistics}
     onchange={saveSasayakiConfig}
@@ -66,7 +67,7 @@
 
 {#snippet paragraphMode()}
   <SettingToggle
-    label="Advance on Page Turn"
+    label={t("翻页时跟进", "Advance on Page Turn")}
     {compact}
     bind:checked={sasayakiConfig.sasayakiPageAdvance}
     onchange={saveSasayakiConfig}
@@ -75,7 +76,7 @@
 
 {#snippet controlBar()}
   <SettingToggle
-    label="Show Control Bar"
+    label={t("显示控制栏", "Show Control Bar")}
     {compact}
     bind:checked={sasayakiConfig.sasayakiShowControlBar}
     onchange={saveSasayakiConfig}
@@ -83,7 +84,7 @@
 {/snippet}
 
 {#snippet highlightStyle()}
-  <SettingRow label="Highlight Style" {compact}>
+  <SettingRow label={t("高亮样式", "Highlight Style")} {compact}>
     <div class="join">
       {#each ["Background", "Underline"] as const as style (style)}
         <button
@@ -93,14 +94,14 @@
             saveSasayakiConfig();
           }}
         >
-          {style}
+          {uiLabel(style)}
         </button>
       {/each}
     </div>
   </SettingRow>
   {#if underline}
     <SettingSlider
-      label="Thickness"
+      label={t("线条粗细", "Thickness")}
       {compact}
       bind:value={sasayakiConfig.sasayakiUnderlineThickness}
       display={`${sasayakiConfig.sasayakiUnderlineThickness}px`}
@@ -148,12 +149,12 @@
     {@render controlBar()}
   </SettingGroup>
   <SettingGroup>
-    <span class="text-xs font-medium text-base-content/60">Paragraph Mode</span>
+    <span class="text-xs font-medium text-base-content/60">{t("段落模式", "Paragraph Mode")}</span>
     {@render paragraphMode()}
   </SettingGroup>
   <SettingGroup>
     <button class="flex items-center justify-between gap-2 text-left text-sm" onclick={() => (showColors = !showColors)}>
-      Highlight
+      {t("高亮", "Highlight")}
       <span class="flex items-center gap-2 text-xs text-base-content/60">
         {#each themes as [title, , background, line] (title)}
           {title.split(" ")[0]}
@@ -178,18 +179,18 @@
     {/if}
   </SettingGroup>
 {:else}
-  <SettingsSection title="Settings">{@render settings()}</SettingsSection>
-  <SettingsSection title="Paragraph Mode">{@render paragraphMode()}</SettingsSection>
-  <SettingsSection title="Control Bar">{@render controlBar()}</SettingsSection>
+  <SettingsSection title={t("设置", "Settings")}>{@render settings()}</SettingsSection>
+  <SettingsSection title={t("段落模式", "Paragraph Mode")}>{@render paragraphMode()}</SettingsSection>
+  <SettingsSection title={t("控制栏", "Control Bar")}>{@render controlBar()}</SettingsSection>
   <SettingsSection title="Anki">
-    <SettingRow label="Audio Format">
+    <SettingRow label={t("音频格式", "Audio Format")}>
       <select class="select select-sm w-28" bind:value={sasayakiConfig.sasayakiAudioFormat} onchange={saveSasayakiConfig}>
         <option value="mp3">MP3</option>
         <option value="opus">Opus</option>
       </select>
     </SettingRow>
   </SettingsSection>
-  <SettingsSection title="Highlight">{@render highlightStyle()}</SettingsSection>
+  <SettingsSection title={t("高亮", "Highlight")}>{@render highlightStyle()}</SettingsSection>
   {#each themes as theme (theme[0])}
     <SettingsSection title={theme[0]}>{@render colors(theme)}</SettingsSection>
   {/each}

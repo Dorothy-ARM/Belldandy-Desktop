@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n.svelte";
   import { ChevronRight } from "@lucide/svelte";
   import { statsConfig, saveStatsConfig, type StatisticsGoalMetric } from "./statsConfig.svelte";
   import { formatMinuteSecond, formatNumber, type StatisticsModel } from "./statsModel.svelte";
@@ -18,14 +19,14 @@
 
   const secondary = $derived(
     metric === "time"
-      ? `${formatNumber(model.todaysReading.charactersRead)} characters`
-      : `${Math.round(model.todaysReading.readingTime / 60)} minutes`,
+      ? `${formatNumber(model.todaysReading.charactersRead)} ${t("字", "characters")}`
+      : `${Math.round(model.todaysReading.readingTime / 60)} ${t("分钟", "minutes")}`,
   );
 
   const goalLabel = $derived(
     metric === "time"
-      ? `/ ${statsConfig.statisticsDailyTimeGoal} minute goal`
-      : `/ ${formatNumber(statsConfig.statisticsDailyCharacterGoal)} character goal`,
+      ? t(`目标 ${statsConfig.statisticsDailyTimeGoal} 分钟`, `/ ${statsConfig.statisticsDailyTimeGoal} minute goal`)
+      : t(`目标 ${formatNumber(statsConfig.statisticsDailyCharacterGoal)} 字`, `/ ${formatNumber(statsConfig.statisticsDailyCharacterGoal)} character goal`),
   );
 
   function setMetric(value: StatisticsGoalMetric) {
@@ -78,7 +79,7 @@
   </svg>
   <div class="absolute inset-0 flex flex-col items-center justify-end px-6 pb-2">
     <span class="text-sm font-semibold">
-      Today{#if percent >= 100}<span class="ml-1 text-primary">✓</span>{/if}
+      {t("今天", "Today")}{#if percent >= 100}<span class="ml-1 text-primary">✓</span>{/if}
     </span>
     <span class="text-[2rem] leading-tight tabular-nums">{headline}</span>
     <span class="text-xs text-base-content/60 tabular-nums">{secondary}</span>
@@ -90,7 +91,7 @@
       >
         <button
           class="btn btn-ghost btn-xs font-normal text-base-content/60"
-          onclick={() => (goalOpen = !goalOpen)}
+          title={t("设置每日目标", "Set daily goal")} onclick={() => (goalOpen = !goalOpen)}
         >
           <span class="[text-box:trim-both_cap_alphabetic]">{goalLabel}</span>
           <ChevronRight class="size-3" />
@@ -103,13 +104,13 @@
               class="btn join-item btn-sm flex-1 {metric === 'time' ? 'btn-active' : ''}"
               onclick={() => setMetric("time")}
             >
-              Time
+              {t("时长", "Time")}
             </button>
             <button
               class="btn join-item btn-sm flex-1 {metric === 'characters' ? 'btn-active' : ''}"
               onclick={() => setMetric("characters")}
             >
-              Characters
+              {t("字数", "Characters")}
             </button>
           </div>
           {#if metric === "time"}
@@ -127,7 +128,7 @@
                   saveStatsConfig();
                 }}
               />
-              <span class="text-base-content/60">min</span>
+              <span class="text-base-content/60">{t("分钟", "min")}</span>
             </label>
           {:else}
             <input

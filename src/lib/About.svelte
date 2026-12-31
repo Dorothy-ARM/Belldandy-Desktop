@@ -3,7 +3,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { ExternalLink } from "@lucide/svelte";
   import { aboutLicenses } from "./aboutLicenses";
-  import { t } from "./i18n.svelte";
+  import { t, uiLabel } from "./i18n.svelte";
   import artwork from "../../src-tauri/icons/Hoshi.icon/Assets/Artwork.png";
   import SettingsSection from "./SettingsSection.svelte";
 
@@ -44,12 +44,12 @@
   </summary>
   <div class="flex flex-col gap-6 px-6 pb-6">
     {#each aboutLicenses as section (section.title)}
-      <SettingsSection title={section.title} compact>
+      <SettingsSection title={uiLabel(section.title)} compact>
         {#each section.entries as entry (entry.name)}
           {#if entry.text}
             <details class="py-1">
               <summary class="list-none cursor-pointer text-sm [&::-webkit-details-marker]:hidden">
-                {entry.name}<span class="float-right text-xs text-base-content/60">{entry.license}</span>
+                {uiLabel(entry.name)}<span class="float-right text-xs text-base-content/60">{entry.license}</span>
               </summary>
               <div class="flex flex-col gap-2 pt-3">
                 <button class="link self-start text-xs" onclick={() => openLink(entry.url)}>GitHub</button>
@@ -58,7 +58,7 @@
             </details>
           {:else}
             <button class="flex items-center justify-between gap-3 py-1 text-left text-sm" onclick={() => openLink(entry.url)}>
-              <span>{entry.name}</span><span class="shrink-0 text-xs text-base-content/60">{entry.license}</span>
+              <span>{uiLabel(entry.name)}</span><span class="shrink-0 text-xs text-base-content/60">{entry.license}</span>
             </button>
           {/if}
         {/each}

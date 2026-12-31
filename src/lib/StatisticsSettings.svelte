@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t, uiLabel } from "./i18n.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { ask } from "@tauri-apps/plugin-dialog";
@@ -32,9 +33,15 @@
     archivedCount = books.filter((book) => book.isDeleted).length;
   }
 
+  const archiveWarning = $derived(t(
+    `将清除 ${archivedCount} 本已删除书籍的统计记录。`,
+    `This will delete the statistics of ${archivedCount} deleted books.`,
+  ));
+
   async function clearArchive() {
-    if (!(await ask(`This will delete the statistics of ${archivedCount} deleted books.`, {
-      title: "Clear Archive?",
+    if (!(await ask(archiveWarning, {
+      title: t("清空归档？", "Clear Archive?"),
+      okLabel: t("清空", "Clear"), cancelLabel: t("取消", "Cancel"),
       kind: "warning",
     }))) return;
     await invoke("clear_statistics_archive");
@@ -56,7 +63,7 @@
 </script>
 
 <section class="flex flex-col gap-3">
-  <SettingRow compact label="Autostart">
+  <SettingRow compact label={t("自动开始统计", "Autostart")}>
     <div class="join">
       {#each autostartModes as mode (mode)}
         <button
@@ -69,12 +76,12 @@
             saveStatsConfig();
           }}
         >
-          {mode}
+          {uiLabel(mode)}
         </button>
       {/each}
     </div>
   </SettingRow>
-  <SettingRow compact label="Reset Time">
+  <SettingRow compact label={t("每日重置时间", "Reset Time")}>
     <input
       type="time"
       class="input input-sm w-32"
@@ -88,18 +95,18 @@
   </SettingRow>
   <SettingToggle
     compact
-    label="Pause in Background"
+    label={t("转入后台时暂停", "Pause in Background")}
     bind:checked={statsConfig.statisticsPauseInBackground}
     onchange={saveStatsConfig}
   />
   <SettingToggle
     compact
-    label="Pause When Idle"
+    label={t("空闲时暂停", "Pause When Idle")}
     bind:checked={statsConfig.statisticsPauseWhenIdle}
     onchange={saveStatsConfig}
   />
   {#if statsConfig.statisticsPauseWhenIdle}
-    <SettingRow compact label="Idle Time">
+    <SettingRow compact label={t("空闲时长", "Idle Time")}>
       <label class="input input-sm w-32">
         <input
           type="number"
@@ -114,31 +121,31 @@
             saveStatsConfig();
           }}
         />
-        <span class="text-base-content/60">min</span>
+        <span class="text-base-content/60">{t("分钟", "min")}</span>
       </label>
     </SettingRow>
   {/if}
   <SettingToggle
     compact
-    label="Skip Saving Empty Sessions"
+    label={t("不保存空白阅读记录", "Skip Saving Empty Sessions")}
     bind:checked={statsConfig.statisticsSkipEmptySessions}
     onchange={saveStatsConfig}
   />
   <SettingToggle
     compact
-    label="Hide Stats Overview on Home"
+    label={t("隐藏首页统计概览", "Hide Stats Overview on Home")}
     bind:checked={statsConfig.statisticsHideOnHome}
     onchange={saveStatsConfig}
   />
 </section>
 
 {#if archivedCount > 0}
-  <SettingsSection title="Archive" compact>
-    <SettingRow compact label="Clear Archive">
-      <button class="btn btn-error btn-sm" onclick={clearArchive}>Clear</button>
+  <SettingsSection title={t("归档", "Archive")} compact>
+    <SettingRow compact label={t("清空归档", "Clear Archive")}>
+      <button class="btn btn-error btn-sm" onclick={clearArchive}>{t("清空", "Clear")}</button>
     </SettingRow>
     <p class="text-xs text-base-content/60">
-      This will delete the statistics of {archivedCount} deleted books.
+      {archiveWarning}
     </p>
   </SettingsSection>
 {/if}

@@ -15,6 +15,7 @@
   import { hotkeyConfig, type ClickLookup } from "./hotkeyConfig.svelte";
   import type { PopupPlacement } from "./popupLayout";
   import { schemeUrl } from "./scheme";
+  import { t, uiConfig } from "./i18n.svelte";
   import { activeProfile } from "./profile.svelte";
   import { chromeTheme } from "./theme.svelte";
   import { ankiQueue } from "./ankiQueue";
@@ -112,6 +113,29 @@
       scanDelay,
       clickLookup,
       contentLanguage: activeProfile.id,
+      locale: uiConfig.locale,
+      labels: {
+        back: t("后退", "Back"),
+        forward: t("前进", "Forward"),
+        close: t("关闭", "Close"),
+        average: t("平均", "Average"),
+        audio: t("音频", "Audio"),
+        local: t("本地", "Local"),
+        play: t("播放发音（右键选择音源）", "Play audio (right-click for sources)"),
+        audioError: t("无法播放发音", "Could not play audio"),
+        mine: t("添加到 Anki", "Add to Anki"),
+        duplicate: t("Anki 中已有此笔记", "Note already in Anki"),
+        checkError: t("Anki 查重失败", "Anki duplicate check failed"),
+        note: t("在 Anki 中查看笔记", "View note in Anki"),
+        select: t("选择此义项，写入 Anki 的 SelectionText", "Select this sense for Anki SelectionText"),
+        selected: t("已选此义项，再次点击取消", "Sense selected. Click again to deselect"),
+        directory: t("义项速跳目录", "Jump to a sense"),
+        filter: t("按编号或内容筛选义项", "Filter senses by number or text"),
+        noMatches: t("没有匹配的义项", "No matching senses"),
+        noEntries: t("未找到匹配的词条", "No matching entries"),
+        onReading: t("音读", "On’yomi"),
+        kunReading: t("训读", "Kun’yomi"),
+      },
       readerHotkeys: [...readerHotkeys],
       entryScrollModifier: hotkeyConfig.entryScrollModifier,
       fonts: fonts.map((font) => ({
@@ -268,17 +292,17 @@
 >
   {#if sasayaki}
     <div class="flex shrink-0 items-center justify-center gap-5 border-b border-base-content/20 py-1.5 text-base-content/60">
-      <button class="btn btn-ghost btn-xs btn-square" onclick={sasayaki.onReplay}>
+      <button class="btn btn-ghost btn-xs btn-square" title={t("重播当前句", "Replay cue")} onclick={sasayaki.onReplay}>
         <RotateCcw class="size-4" />
       </button>
-      <button class="btn btn-ghost btn-xs btn-square" onclick={sasayaki.onToggle}>
+      <button class="btn btn-ghost btn-xs btn-square" title={sasayaki.playing ? t("暂停", "Pause") : t("播放", "Play")} onclick={sasayaki.onToggle}>
         {#if sasayaki.playing}
           <Pause class="size-4" fill="currentColor" />
         {:else}
           <Play class="size-4" fill="currentColor" />
         {/if}
       </button>
-      <button class="btn btn-ghost btn-xs btn-square" onclick={sasayaki.onResume}>
+      <button class="btn btn-ghost btn-xs btn-square" title={t("继续播放", "Resume playback")} onclick={sasayaki.onResume}>
         <StepForward class="size-4" />
       </button>
     </div>
@@ -286,7 +310,7 @@
   <iframe
     bind:this={iframeEl}
     src="/popup/popup.html"
-    title=""
+    title={t("词典弹窗", "Dictionary popup")}
     class:invisible={!channelReady}
     class="min-h-0 w-full flex-1 border-0 bg-transparent"
   ></iframe>

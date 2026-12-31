@@ -2,7 +2,7 @@
   export const settingsTabs = [
     ["appearance", "外观与排版", "Appearance"],
     ["dictionaries", "词典", "Dictionaries"],
-    ["anki", "Anki 挖矿", "Anki"],
+    ["anki", "Anki 制卡", "Anki"],
     ["audio", "音频", "Audio"],
     ["syncing", "云同步", "Syncing"],
     ["input", "输入与快捷键", "Input"],
@@ -15,6 +15,7 @@
 </script>
 
 <script lang="ts">
+  import { uiError } from "./uiError";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { ask, message, open, save } from "@tauri-apps/plugin-dialog";
@@ -42,7 +43,7 @@
     SyncFlow,
     SyncTransfer,
   } from "./types";
-  import { t } from "./i18n.svelte";
+  import { t, uiConfig, uiLabel } from "./i18n.svelte";
   import { activeProfile, switchProfile } from "./profile.svelte";
   import BookCover from "./BookCover.svelte";
   import { schemeUrl } from "./scheme";
@@ -106,7 +107,7 @@
   let oauthClientIdDraft = $state("");
   let oauthClientSecretDraft = $state("");
   let oauthSaving = $state(false);
-  let oauthSavedHint = $state<string | null>(null);
+  let oauthSavedHint = $state<(() => string) | null>(null);
   let driveStatus = $state<GoogleDriveSyncStatus>({
     lastSync: null,
     isSyncing: false,
@@ -120,14 +121,14 @@
   const isChecking = $derived(driveStatus.isSyncing && driveStatus.progress === null);
   const flows = $derived.by(() => {
     const result: { label: string; flow: SyncFlow }[] = [];
-    if (driveStatus.progress?.upload) result.push({ label: "Uploading", flow: driveStatus.progress.upload });
-    if (driveStatus.progress?.download) result.push({ label: "Downloading", flow: driveStatus.progress.download });
+    if (driveStatus.progress?.upload) result.push({ label: t("正在上传", "Uploading"), flow: driveStatus.progress.upload });
+    if (driveStatus.progress?.download) result.push({ label: t("正在下载", "Downloading"), flow: driveStatus.progress.download });
     return result;
   });
 
   function byteAmount(done: number, total: number) {
-    if (total >= 1e6) return `${(done / 1e6).toFixed(1)} of ${(total / 1e6).toFixed(1)} MB`;
-    return `${Math.round(done / 1e3)} of ${Math.max(1, Math.round(total / 1e3))} KB`;
+    if (total >= 1e6) return `${(done / 1e6).toFixed(1)} ${t("/", "of")} ${(total / 1e6).toFixed(1)} MB`;
+    return `${Math.round(done / 1e3)} ${t("/", "of")} ${Math.max(1, Math.round(total / 1e3))} KB`;
   }
 
   function byteSize(bytes: number) {
@@ -139,11 +140,11 @@
   }
 
   function timeLeft(seconds: number) {
-    return seconds < 60 ? "less than 1 min left" : `about ${Math.ceil(seconds / 60)} min left`;
+    return seconds < 60 ? t("剩余不足 1 分钟", "less than 1 min left") : t(`约剩 ${Math.ceil(seconds / 60)} 分钟`, `about ${Math.ceil(seconds / 60)} min left`);
   }
 
   function transferText(transfer: SyncTransfer) {
-    if (transfer.state === "interrupted") return "Connection lost";
+    if (transfer.state === "interrupted") return t("连接已中断", "Connection lost");
     return byteAmount(transfer.done, transfer.total);
   }
 
@@ -155,18 +156,18 @@
     );
     const upNext = driveStatus.queue.filter((item) => !item.error && !inProgress.includes(item));
     return [
-      { label: "Syncing", items: inProgress, more: 0 },
-      { label: "Waiting", items: upNext.slice(0, 5), more: Math.max(upNext.length - 5, 0) },
-      { label: "Failed", items: failed, more: 0 },
+      { label: t("同步中", "Syncing"), items: inProgress, more: 0 },
+      { label: t("等待中", "Waiting"), items: upNext.slice(0, 5), more: Math.max(upNext.length - 5, 0) },
+      { label: t("失败", "Failed"), items: failed, more: 0 },
     ].filter((section) => section.items.length > 0);
   });
 
-  const lastSyncFormat = new Intl.DateTimeFormat(undefined, {
+  const lastSyncFormat = $derived(new Intl.DateTimeFormat(uiConfig.locale, {
     month: "short",
     day: "numeric",
     hour: "numeric",
     minute: "numeric",
-  });
+  }));
 
   async function refreshSyncStatus() {
     syncAuthenticated = await invoke<boolean>("sync_authenticated");
@@ -186,9 +187,9 @@
         clientSecret: oauthClientSecretDraft,
       });
       oauthClientSecretDraft = "";
-      oauthSavedHint = t("已保存到系统凭据库，现在可以点击连接 Google Drive", "Saved to keyring. You can now connect Google Drive.");
+      oauthSavedHint = () => t("已保存到系统凭据库，现在可以点击连接 Google Drive", "Saved to keyring. You can now connect Google Drive.");
     } catch (e) {
-      await message(String(e), { title: t("凭据错误", "Error"), kind: "error" });
+      await message(uiError(e), { title: t("凭据错误", "Error"), kind: "error" });
     } finally {
       oauthSaving = false;
     }
@@ -198,7 +199,7 @@
     oauthConfig = await invoke<OAuthConfigInfo>("sync_oauth_config_clear");
     oauthClientIdDraft = oauthConfig.clientId;
     oauthClientSecretDraft = "";
-    oauthSavedHint = t("已清除自定义凭据", "Custom credentials cleared.");
+    oauthSavedHint = () => t("已清除自定义凭据", "Custom credentials cleared.");
   }
 
   refreshSyncStatus();
@@ -225,56 +226,58 @@
       await invoke("sync_connect");
       await refreshSyncStatus();
     } catch (e) {
-      await message(String(e), { title: "Error", kind: "error" });
+      await message(uiError(e), { title: t("错误", "Error"), kind: "error" });
     } finally {
       syncConnecting = false;
     }
   }
 
   async function clearSyncCache() {
-    if (!(await ask("This will clear cached folder ids and book covers.", {
-      title: "Clear Cache?",
+    if (!(await ask(t("将清除缓存的文件夹 ID 和书籍封面。", "This will clear cached folder ids and book covers."), {
+      title: t("清除缓存？", "Clear Cache?"),
       kind: "warning",
-      okLabel: "Clear",
+      okLabel: t("清除", "Clear"),
+      cancelLabel: t("取消", "Cancel"),
     }))) return;
     try {
       await invoke("sync_clear_cache");
     } catch (e) {
-      await message(String(e), { title: "Error", kind: "error" });
+      await message(uiError(e), { title: t("错误", "Error"), kind: "error" });
     }
   }
 
   async function downloadAllBooks() {
-    if (!(await ask(`This will download ${driveStatus.missingBooks} book(s) from Google Drive.`, {
-      title: "Download All Books?",
-      okLabel: "Download",
-      cancelLabel: "Cancel",
+    if (!(await ask(t(`将从 Google Drive 下载 ${driveStatus.missingBooks} 本书。`, `This will download ${driveStatus.missingBooks} book(s) from Google Drive.`), {
+      title: t("下载全部书籍？", "Download All Books?"),
+      okLabel: t("下载", "Download"),
+      cancelLabel: t("取消", "Cancel"),
     }))) return;
     invoke("gdrive_download_all");
   }
 
   async function signOutSync() {
-    if (!(await ask("Signing out will clear authorization tokens, cached folder ids and book covers.", {
-      title: "Sign out?",
+    if (!(await ask(t("退出登录将清除授权令牌、缓存的文件夹 ID 和书籍封面。", "Signing out will clear authorization tokens, cached folder ids and book covers."), {
+      title: t("退出登录？", "Sign out?"),
       kind: "warning",
-      okLabel: "Confirm",
+      okLabel: t("确认", "Confirm"),
+      cancelLabel: t("取消", "Cancel"),
     }))) return;
     try {
       await invoke("sync_disconnect");
     } catch (e) {
-      await message(String(e), { title: "Error", kind: "error" });
+      await message(uiError(e), { title: t("错误", "Error"), kind: "error" });
     }
     await refreshSyncStatus();
   }
 
   type BindingKey = "scanModifier" | "entryScrollModifier" | (typeof readerHotkeys)[number]["key"];
   let bindingKey = $state<BindingKey | null>(null);
-  let bindingError = $state("");
+  let bindingError = $state<(() => string) | null>(null);
 
   function startBinding(key: BindingKey, button: HTMLButtonElement) {
     button.focus();
     bindingKey = key;
-    bindingError = "";
+    bindingError = null;
   }
 
   function onBindKeydown(e: KeyboardEvent) {
@@ -286,20 +289,20 @@
     const modifier = ["Shift", "Control", "Alt", "Meta"].includes(e.key);
     if (navigation && modifier) return;
     if (bindingKey === "entryScrollModifier" && !modifier && e.key !== "Escape") {
-      bindingError = "Press a modifier key.";
+      bindingError = () => t("请按下修饰键。", "Press a modifier key.");
       return;
     }
     if (!navigation && bindingKey !== "scanModifier" && bindingKey !== "entryScrollModifier" && (e.ctrlKey || e.altKey || e.metaKey || modifier)) {
-      bindingError = "Modifier keys are not allowed for this action.";
+      bindingError = () => t("此操作不能使用修饰键。", "Modifier keys are not allowed for this action.");
       return;
     }
     const key = e.key === "Escape" ? "" : navigation ? keyboardHotkey(e) : normalizeHotkey(e.key);
     if (navigation && (e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "f") {
-      bindingError = "Reserved for search.";
+      bindingError = () => t("该快捷键已预留给搜索。", "Reserved for search.");
       return;
     }
     if (key === "F11") {
-      bindingError = "Reserved for fullscreen.";
+      bindingError = () => t("该快捷键已预留给全屏。", "Reserved for fullscreen.");
       return;
     }
     const conflict = [
@@ -309,13 +312,13 @@
     ]
       .find((binding) => key && binding.key !== bindingKey && hotkeyConfig[binding.key] === key);
     if (conflict) {
-      bindingError = `Already used by ${conflict.label}.`;
+      bindingError = () => t(`已用于“${uiLabel(conflict.label)}”。`, `Already used by ${conflict.label}.`);
       return;
     }
     hotkeyConfig[bindingKey] = key;
     saveHotkeyConfig();
     bindingKey = null;
-    bindingError = "";
+    bindingError = null;
   }
 
   function onBindMouse(e: MouseEvent) {
@@ -326,21 +329,21 @@
     e.stopPropagation();
     const usedByClickLookup = key === clickLookupTokens[hotkeyConfig.clickLookup];
     if (usedByClickLookup && bindingKey !== "scanModifier") {
-      bindingError = "Already used by Scan on Click.";
+      bindingError = () => t("此按键已用于点击查词。", "Already used by Scan on Click.");
       return;
     }
     const conflict = [{ key: "scanModifier" as const, label: "Scan Modifier" }, ...readerHotkeys].find(
       (binding) => binding.key !== bindingKey && hotkeyConfig[binding.key] === key,
     );
     if (conflict) {
-      bindingError = `Already used by ${conflict.label}.`;
+      bindingError = () => t(`已用于“${uiLabel(conflict.label)}”。`, `Already used by ${conflict.label}.`);
       return;
     }
     if (usedByClickLookup) hotkeyConfig.clickLookup = "off";
     hotkeyConfig[bindingKey] = key;
     saveHotkeyConfig();
     bindingKey = null;
-    bindingError = "";
+    bindingError = null;
   }
 
   function onClickLookupChange() {
@@ -376,7 +379,7 @@
   let selected = $state<DictionaryType>("term");
   let dictionaries = $state<DictionaryLists>({ term: [], frequency: [], pitch: [], kanji: [] });
   let importing = $state(false);
-  let error = $state("");
+  let error = $state<string | (() => string)>("");
   let hasStrokeOrderFont = $state(false);
   let cssFonts = $state<string[]>([]);
   let cssEditor = $state<HTMLTextAreaElement>();
@@ -425,10 +428,10 @@
   });
 
   async function downloadStrokeOrderFont() {
-    if (!(await ask("This will download and automatically import the kanji stroke order font (17 MB)", {
-      title: "Download Font",
-      okLabel: "Download",
-      cancelLabel: "Cancel",
+    if (!(await ask(t("将下载并自动导入汉字笔顺字体（17 MB）。", "This will download and automatically import the kanji stroke order font (17 MB)"), {
+      title: t("下载字体", "Download Font"),
+      okLabel: t("下载", "Download"),
+      cancelLabel: t("取消", "Cancel"),
     }))) return;
     downloadingStrokeOrderFont = true;
     error = "";
@@ -437,7 +440,7 @@
       hasStrokeOrderFont = true;
       cssFonts = [...cssFonts, "KanjiStrokeOrders_v4.005"];
     } catch {
-      error = "Failed to download the stroke order font";
+      error = () => t("笔顺字体下载失败", "Failed to download the stroke order font");
     } finally {
       downloadingStrokeOrderFont = false;
     }
@@ -485,12 +488,12 @@
   let ankiApiKey = $state("");
   let connecting = $state(false);
   let ankiReachable = $state(false);
-  let ankiError = $state("");
+  let ankiError = $state<string | (() => string)>("");
   let backupBusy = $state<BackupFolder | null>(null);
   let backupError = $state("");
   let audioNameInput = $state("");
   let audioUrlInput = $state("");
-  const localAudioName = $derived(anki?.localAudioPath?.split(/[\\/]/).pop() || "database");
+  const localAudioName = $derived(anki?.localAudioPath?.split(/[\\/]/).pop() || t("数据库", "database"));
   const localAudioUrl = "local-audio://get/?term={term}&reading={reading}";
   const localAudioAddonUrl = "http://127.0.0.1:5050/?term={term}&reading={reading}";
   const localAudioType = $derived(
@@ -573,12 +576,12 @@
     return options;
   });
 
-  const labels: Record<DictionaryType, string> = {
-    term: "Term",
-    frequency: "Frequency",
-    pitch: "Pitch",
-    kanji: "Kanji",
-  };
+  const labels: Record<DictionaryType, string> = $derived({
+    term: t("词条", "Term"),
+    frequency: t("词频", "Frequency"),
+    pitch: t("音调", "Pitch"),
+    kanji: t("汉字", "Kanji"),
+  });
 
   const visible = $derived(shownDictionaries[selected]);
 
@@ -593,14 +596,21 @@
   });
 
   const updateMessage = $derived(
-    `This will check for and install updates for these dictionaries:\n${updatableTitles.join("\n")}`,
+    `${t("将检查并安装以下词典的更新：", "This will check for and install updates for these dictionaries:")}\n${updatableTitles.join("\n")}`,
   );
 
   const lastUpdate = $derived(
     dictConfig.lastDictionaryUpdate === null
-      ? "Never"
-      : new Date(dictConfig.lastDictionaryUpdate).toLocaleString(),
+      ? t("从未更新", "Never")
+      : new Date(dictConfig.lastDictionaryUpdate).toLocaleString(uiConfig.locale),
   );
+
+  function updateStatus(status: string) {
+    return status
+      .replace(/^Checking /, t("正在检查 ", "Checking "))
+      .replace(/^Downloading /, t("正在下载 ", "Downloading "))
+      .replace(/^Importing /, t("正在导入 ", "Importing "));
+  }
 
   async function runUpdate() {
     error = "";
@@ -628,7 +638,7 @@
   async function backupStorage(folder: BackupFolder) {
     const destination = await save({
       defaultPath: backupFileName(folder),
-      filters: [{ name: "Hoshi Backup", extensions: ["hoshi"] }],
+      filters: [{ name: t("Hoshi 备份", "Hoshi Backup"), extensions: ["hoshi"] }],
     });
     if (!destination) return;
     backupBusy = folder;
@@ -645,7 +655,7 @@
   async function restoreStorage(folder: BackupFolder) {
     const selected = await open({
       multiple: false,
-      filters: [{ name: "Hoshi Backup", extensions: ["hoshi"] }],
+      filters: [{ name: t("Hoshi 备份", "Hoshi Backup"), extensions: ["hoshi"] }],
     });
     if (!selected) return;
     backupBusy = folder;
@@ -714,7 +724,7 @@
       await saveAnki();
       ankiReachable = await invoke<boolean>("anki_ping");
       if (ankiReachable) await refreshAnkiData();
-      else ankiError = "Could not connect to AnkiConnect";
+      else ankiError = () => t("无法连接到 AnkiConnect", "Could not connect to AnkiConnect");
     } catch (err) {
       ankiError = String(err);
     } finally {
@@ -736,17 +746,17 @@
     cardFormats.find((f) => f.id === selectedFormatId) ?? cardFormats[0] ?? null,
   );
 
-  const duplicateBehaviorLabels = {
-    prevent: "Prevent",
-    add: "Add",
-    overwrite: "Overwrite",
-  } as const;
+  const duplicateBehaviorLabels = $derived({
+    prevent: t("阻止添加", "Prevent"),
+    add: t("仍然添加", "Add"),
+    overwrite: t("覆盖", "Overwrite"),
+  } as const);
 
-  const duplicateScopeLabels = {
-    collection: "Collection",
-    deck: "Deck",
-    deckroot: "Deck Root",
-  } as const;
+  const duplicateScopeLabels = $derived({
+    collection: t("整个集合", "Collection"),
+    deck: t("牌组", "Deck"),
+    deckroot: t("顶层牌组", "Deck Root"),
+  } as const);
 
   const formatIcons = [
     "plus-square",
@@ -757,12 +767,16 @@
     "plus-diamond-small",
   ];
 
+  function formatName(name: string) {
+    return name === "Default" ? t("默认", "Default") : name;
+  }
+
   async function addCardFormat() {
     if (!anki) return;
     const id = crypto.randomUUID();
     cardFormats.push({
       id,
-      name: `Format ${cardFormats.length + 1}`,
+      name: `${t("制卡方案", "Format")} ${cardFormats.length + 1}`,
       selectedDeck:
         anki.availableDecks.find((d) => d.toLowerCase() !== "default") ??
         anki.availableDecks[0] ??
@@ -779,8 +793,8 @@
 
   async function deleteCardFormat(format: AnkiCardFormat) {
     if (!anki) return;
-    const name = format.name ? `"${format.name}"` : "this card format";
-    if (!(await ask(`Delete ${name}?`, { kind: "warning", okLabel: "Delete", cancelLabel: "Cancel" }))) return;
+    const name = format.name ? `"${formatName(format.name)}"` : t("此制卡方案", "this card format");
+    if (!(await ask(t(`删除${name}？`, `Delete ${name}?`), { kind: "warning", okLabel: t("删除", "Delete"), cancelLabel: t("取消", "Cancel") }))) return;
     const index = cardFormats.findIndex((f) => f.id === format.id);
     if (index < 0) return;
     cardFormats.splice(index, 1);
@@ -820,13 +834,13 @@
     (document.activeElement as HTMLElement | null)?.blur();
   }
 
-  const categoryLabels: Record<DictionaryCategory, string> = {
-    none: "None",
-    monolingual: "Monolingual",
-    bilingual: "Bilingual",
-    exclude: "Exclude",
-  };
-  const dictionaryCategories = Object.keys(categoryLabels) as DictionaryCategory[];
+  const categoryLabels: Record<DictionaryCategory, string> = $derived({
+    none: t("无", "None"),
+    monolingual: t("单语", "Monolingual"),
+    bilingual: t("双语", "Bilingual"),
+    exclude: t("排除", "Exclude"),
+  });
+  const dictionaryCategories = $derived(Object.keys(categoryLabels) as DictionaryCategory[]);
 
   async function setDictionaryCategory(dict: DictionaryInfo, category: DictionaryCategory) {
     if (dict.category === category) return;
@@ -890,7 +904,7 @@
   async function selectLocalAudio() {
     if (!anki) return;
     const result = await open({
-      filters: [{ name: "Audio Database", extensions: ["db"] }],
+      filters: [{ name: t("音频数据库", "Audio Database"), extensions: ["db"] }],
     });
     if (!result) return;
     anki.localAudioPath = result;
@@ -918,7 +932,7 @@
   async function importZip() {
     const paths = await open({
       multiple: true,
-      filters: [{ name: "Yomitan Dictionary", extensions: ["zip"] }],
+      filters: [{ name: t("Yomitan 词典", "Yomitan Dictionary"), extensions: ["zip"] }],
     });
     if (!paths) return;
     importing = true;
@@ -945,7 +959,7 @@
   }
 
   async function deleteDictionary(dict: DictionaryInfo) {
-    if (!(await ask(`Delete "${dict.title}"?`, { kind: "warning", okLabel: "Delete", cancelLabel: "Cancel" }))) return;
+    if (!(await ask(t(`删除词典“${dict.title}”？`, `Delete "${dict.title}"?`), { kind: "warning", okLabel: t("删除", "Delete"), cancelLabel: t("取消", "Cancel") }))) return;
     await invoke("delete_dictionary", { kind: selected, fileName: dict.fileName });
     await loadCollapsedDictionaries();
     await refresh();
@@ -983,13 +997,13 @@
 {#snippet fallbackField(label: string, key: FallbackKey)}
   {#if anki}
     <div class="grid gap-1.5">
-      <span class="text-sm font-medium">{label} Fallback</span>
+      <span class="text-sm font-medium">{label} {t("后备值", "Fallback")}</span>
       <div class="join w-full">
         <input
           class="input join-item w-full"
           bind:value={anki[key]}
           onchange={saveAnki}
-          placeholder="None"
+          placeholder={t("无", "None")}
         />
         <div class="dropdown dropdown-end" use:dropdownFlip>
           <div
@@ -1004,7 +1018,7 @@
             class="dropdown-content menu z-30 my-1 w-72 rounded-box border border-base-300 bg-base-100 p-1 shadow-lg"
           >
             <li>
-              <button onclick={() => pickFallback(key, "")}>None</button>
+              <button onclick={() => pickFallback(key, "")}>{t("无", "None")}</button>
             </li>
             <div class="divider my-0"></div>
             {#each fallbackOptions as option (option)}
@@ -1043,11 +1057,11 @@
         <div class="card border border-base-300 bg-base-100">
           <div class="card-body flex-row items-center justify-between gap-3 py-3">
             <div>
-              <p class="text-sm font-medium">{t("语言 Profile（词典启用与排序独立隔离）", "Language Profile")}</p>
+              <p class="text-sm font-medium">{t("词典配置（各语言独立启用和排序）", "Language Profile")}</p>
               <p class="text-xs text-base-content/60">
                 {activeProfile.id === "en"
-                  ? t("当前正在配置 English 词典与查词引擎", "Configuring English dictionaries & lookup")
-                  : t("当前正在配置 日本語 词典与查词引擎", "Configuring Japanese dictionaries & lookup")}
+                  ? t("正在配置英语词典和查词引擎", "Configuring English dictionaries & lookup")
+                  : t("正在配置日语词典和查词引擎", "Configuring Japanese dictionaries & lookup")}
               </p>
             </div>
             <div class="join">
@@ -1069,11 +1083,11 @@
         <div class="card border border-base-300 bg-base-100">
           <div class="card-body gap-4">
             <div class="flex items-center justify-between">
-              <h2 class="card-title text-base">Dictionaries</h2>
+              <h2 class="card-title text-base">{t("词典", "Dictionaries")}</h2>
               {#if !dictConfig.useHachidori}
                 <button
                   class="btn btn-neutral btn-sm btn-square"
-                  onclick={importZip}
+                  title={t("导入词典", "Import dictionaries")} onclick={importZip}
                   disabled={importing}
                 >
                   <Plus class="size-4" />
@@ -1083,11 +1097,11 @@
 
             <div class="flex items-center justify-between gap-4">
               <span class="text-sm">
-                Use
+                {t("使用", "Use")}
                 <button
                   class="link"
                   onclick={() => invoke("open_external", { url: "https://github.com/bee-san/hachidori-anki" })}
-                >Hachidori Relay</button>
+                >{t("Hachidori 中继", "Hachidori Relay")}</button>
               </span>
               <input
                 type="checkbox"
@@ -1099,9 +1113,9 @@
             {#if dictConfig.useHachidori}
               <div class="grid gap-1.5">
                 <div class="flex items-center justify-between gap-3">
-                  <label class="text-sm font-medium" for="hachidori-address">Address</label>
+                  <label class="text-sm font-medium" for="hachidori-address">{t("地址", "Address")}</label>
                   <span class="text-xs text-base-content/60">
-                    {connectingHachidori ? "Connecting" : hachidoriDictionaries ? "Connected" : "Not connected"}
+                    {connectingHachidori ? t("正在连接", "Connecting") : hachidoriDictionaries ? t("已连接", "Connected") : t("未连接", "Not connected")}
                   </span>
                 </div>
                 <div class="join w-full">
@@ -1114,7 +1128,7 @@
                     onchange={saveDictConfig}
                   />
                   <button class="btn join-item" onclick={connectHachidori} disabled={connectingHachidori}>
-                    Connect
+                    {t("连接", "Connect")}
                   </button>
                 </div>
               </div>
@@ -1128,9 +1142,9 @@
               >
                 {#if downloadingStrokeOrderFont}
                   <span class="loading loading-xs loading-spinner"></span>
-                  Downloading Stroke Order Font
+                  {t("正在下载笔顺字体", "Downloading Stroke Order Font")}
                 {:else}
-                  Download Stroke Order Font
+                  {t("下载笔顺字体", "Download Stroke Order Font")}
                 {/if}
               </button>
             {/if}
@@ -1185,7 +1199,7 @@
                     </div>
                     <button
                       class="btn btn-ghost btn-sm btn-square text-base-content/60 hover:text-error"
-                      onclick={() => deleteDictionary(dict)}
+                      title={t("删除词典", "Delete dictionary")} onclick={() => deleteDictionary(dict)}
                     >
                       <Trash2 class="size-4" />
                     </button>
@@ -1203,39 +1217,39 @@
             {/if}
 
             {#if dictConfig.useHachidori && hachidoriDictionaries}
-              <p class="text-xs text-base-content/60">You can configure your dictionaries in Hachidori.</p>
+              <p class="text-xs text-base-content/60">{t("可在 Hachidori 中管理词典。", "You can configure your dictionaries in Hachidori.")}</p>
             {/if}
 
             {#if error}
               <div class="alert alert-error">
                 <CircleAlert class="size-4" />
-                <pre class="select-text whitespace-pre-wrap font-sans text-sm">{error}</pre>
+                <pre class="select-text whitespace-pre-wrap font-sans text-sm">{typeof error === "function" ? error() : uiError(error)}</pre>
               </div>
             {/if}
           </div>
         </div>
 
         {#if updatableTitles.length > 0 && !dictConfig.useHachidori}
-          <SettingsSection title="Updates">
+          <SettingsSection title={t("更新", "Updates")}>
             <SettingToggle
-              label="Update Automatically"
+              label={t("自动更新", "Update Automatically")}
               bind:checked={dictConfig.autoUpdateDictionaries}
               onchange={saveDictConfig}
             />
             {#if dictConfig.autoUpdateDictionaries}
-              <SettingRow label="Interval">
+              <SettingRow label={t("更新频率", "Interval")}>
                 <select
                   class="select select-sm w-36"
                   bind:value={dictConfig.dictionaryUpdateInterval}
                   onchange={saveDictConfig}
                 >
                   {#each dictionaryUpdateIntervals as interval (interval)}
-                    <option>{interval}</option>
+                    <option value={interval}>{uiLabel(interval)}</option>
                   {/each}
                 </select>
               </SettingRow>
             {/if}
-            <SettingRow label="Last Update">
+            <SettingRow label={t("上次更新", "Last Update")}>
               <span class="text-sm text-base-content/60">{lastUpdate}</span>
             </SettingRow>
             <button
@@ -1245,47 +1259,47 @@
             >
               {#if dictionaryUpdate.running}
                 <span class="loading loading-xs loading-spinner"></span>
-                {dictionaryUpdate.status}
+                {updateStatus(dictionaryUpdate.status)}
               {:else}
-                Update
+                {t("更新", "Update")}
               {/if}
             </button>
           </SettingsSection>
         {/if}
 
-        <SettingsSection title="Lookup">
+        <SettingsSection title={t("查词", "Lookup")}>
           <SettingToggle
-            label="Scan Non-Japanese Text"
+            label={t("扫描非日语文本", "Scan Non-Japanese Text")}
             bind:checked={dictConfig.scanNonJapaneseText}
             onchange={saveDictConfig}
           />
           <SettingStepper
-            label="Max Results"
+            label={t("最多显示条数", "Max Results")}
             bind:value={dictConfig.maxResults}
             min={1}
             max={50}
             onchange={saveDictConfig}
           />
           <SettingStepper
-            label="Scan Length"
+            label={t("扫描长度", "Scan Length")}
             bind:value={dictConfig.scanLength}
             min={1}
             max={64}
             onchange={saveDictConfig}
           />
-          <SettingRow label="Frequency Sorting">
+          <SettingRow label={t("词频排序", "Frequency Sorting")}>
             <select
               class="select select-sm w-36"
               bind:value={dictConfig.frequencySortOrder}
               onchange={changeFrequencySortOrder}
             >
               {#each ["Auto", "Ascending", "Descending", "Disabled"] as order (order)}
-                <option>{order}</option>
+                <option value={order}>{uiLabel(order)}</option>
               {/each}
             </select>
           </SettingRow>
           {#if usesFrequencyDictionary && frequencyTitles.length > 0}
-            <SettingRow label="Frequency Dictionary">
+            <SettingRow label={t("词频词典", "Frequency Dictionary")}>
               <select
                 class="select select-sm max-w-64"
                 bind:value={frequencySortDictionary, setFrequencySortDictionary}
@@ -1299,16 +1313,16 @@
           {/if}
         </SettingsSection>
 
-        <SettingsSection title="Dictionary Search">
+        <SettingsSection title={t("词典搜索", "Dictionary Search")}>
           <SettingStepper
-            label="Search Text Font Size"
+            label={t("搜索文字大小", "Search Text Font Size")}
             bind:value={dictConfig.searchTextSize}
             min={12}
             max={48}
             onchange={saveDictConfig}
           />
           <SettingToggle
-            label="Automatically Switch to Japanese IME"
+            label={t("自动切换到日语输入法", "Automatically Switch to Japanese IME")}
             bind:checked={dictConfig.autoSwitchJapaneseIME}
             onchange={() => {
               if (dictConfig.autoSwitchJapaneseIME) dictConfig.convertRomajiToKana = false;
@@ -1316,7 +1330,7 @@
             }}
           />
           <SettingToggle
-            label="Convert Romaji to Kana"
+            label={t("将罗马字转换为假名", "Convert Romaji to Kana")}
             bind:checked={dictConfig.convertRomajiToKana}
             onchange={() => {
               if (dictConfig.convertRomajiToKana) dictConfig.autoSwitchJapaneseIME = false;
@@ -1325,21 +1339,21 @@
           />
         </SettingsSection>
 
-        <SettingsSection title="Collapse Dictionaries">
-          <SettingRow label="Mode">
+        <SettingsSection title={t("折叠词典", "Collapse Dictionaries")}>
+          <SettingRow label={t("模式", "Mode")}>
             <select
               class="select select-sm w-36"
               bind:value={dictConfig.collapseMode}
               onchange={saveDictConfig}
             >
               {#each collapseModes as mode (mode)}
-                <option>{mode}</option>
+                <option value={mode}>{uiLabel(mode)}</option>
               {/each}
             </select>
           </SettingRow>
           {#if dictConfig.collapseMode !== "Expand All"}
             <SettingToggle
-              label="Expand First Dictionary"
+              label={t("展开第一本词典", "Expand First Dictionary")}
               bind:checked={dictConfig.expandFirstDictionary}
               onchange={saveDictConfig}
             />
@@ -1349,40 +1363,40 @@
               class="btn btn-ghost btn-sm -mx-2 justify-between px-2 text-sm font-normal"
               onclick={() => collapsedDialog?.showModal()}
             >
-              Configure
+              {t("配置", "Configure")}
               <ChevronRight class="size-4 text-base-content/60" />
             </button>
           {/if}
         </SettingsSection>
 
-        <SettingsSection title="Behaviour">
+        <SettingsSection title={t("显示方式", "Behaviour")}>
           <SettingToggle
-            label="Two-Column Layout"
+            label={t("双栏布局", "Two-Column Layout")}
             bind:checked={dictConfig.twoColumnLayout}
             onchange={saveDictConfig}
           />
           <SettingToggle
-            label="Compact Glossaries"
+            label={t("紧凑释义", "Compact Glossaries")}
             bind:checked={dictConfig.compactGlossaries}
             onchange={saveDictConfig}
           />
           <SettingToggle
-            label="Show Expression Tags"
+            label={t("显示词条标签", "Show Expression Tags")}
             bind:checked={dictConfig.showExpressionTags}
             onchange={saveDictConfig}
           />
           <SettingToggle
-            label="Harmonic Frequency"
+            label={t("使用调和平均词频", "Harmonic Frequency")}
             bind:checked={dictConfig.harmonicFrequency}
             onchange={saveDictConfig}
           />
           <SettingToggle
-            label="Deduplicate Pitch Accents"
+            label={t("合并重复音调", "Deduplicate Pitch Accents")}
             bind:checked={dictConfig.deduplicatePitchAccents}
             onchange={saveDictConfig}
           />
           <SettingToggle
-            label="Compact Pitch Accents"
+            label={t("紧凑音调", "Compact Pitch Accents")}
             bind:checked={dictConfig.compactPitchAccents}
             onchange={saveDictConfig}
           />
@@ -1391,7 +1405,7 @@
         <div class="card border border-base-300 bg-base-100">
           <div class="card-body gap-4">
             <div class="flex items-center justify-between">
-              <h2 class="card-title text-base">Custom CSS</h2>
+              <h2 class="card-title text-base">{t("自定义 CSS", "Custom CSS")}</h2>
               <button
                 class="btn btn-ghost btn-sm text-error"
                 onclick={() => {
@@ -1399,14 +1413,14 @@
                   saveDictConfig();
                 }}
               >
-                Reset
+                {t("重置", "Reset")}
               </button>
             </div>
             <div class="rounded-field border border-base-300">
               <div class="flex gap-1 border-b border-base-300 p-1">
-                {@render cssMenu(ALargeSmall, "Font", cssFonts, (font) => `font-family: "${font}" !important;`)}
+                {@render cssMenu(ALargeSmall, t("字体", "Font"), cssFonts, (font) => `font-family: "${font}" !important;`)}
                 {#if termTitles.length > 0}
-                  {@render cssMenu(BookA, "Selector", termTitles, (title) => `[data-dictionary="${title}"] {\n    \n}\n`)}
+                  {@render cssMenu(BookA, t("选择器", "Selector"), termTitles, (title) => `[data-dictionary="${title}"] {\n    \n}\n`)}
                 {/if}
               </div>
               <textarea
@@ -1420,7 +1434,7 @@
           </div>
         </div>
       {:else if tab === "audio" && anki}
-        <SettingsSection title="Sources">
+        <SettingsSection title={t("音频源", "Sources")}>
           <ul class="list rounded-box border border-base-300" use:audioSort.container>
             {#each anki.audioSources as source, index (source.url)}
               <li
@@ -1433,14 +1447,14 @@
                   onchange={saveAnki}
                 />
                 <div class="min-w-0">
-                  <p class="truncate text-sm font-medium">{source.url === localAudioAddonUrl ? "Local" : source.name}</p>
+                  <p class="truncate text-sm font-medium">{source.url === localAudioAddonUrl || source.url === localAudioUrl ? t("本地", "Local") : source.name}</p>
                   {#if source.url !== localAudioUrl}
                     <p class="truncate text-xs text-base-content/60">{source.url}</p>
                   {/if}
                 </div>
                 <button
                   class="btn btn-ghost btn-sm btn-square text-base-content/60 hover:text-error"
-                  onclick={() => deleteAudioSource(source.url)}
+                  title={t("删除音频源", "Delete audio source")} onclick={() => deleteAudioSource(source.url)}
                   disabled={source.url === localAudioUrl || source.url === localAudioAddonUrl}
                 >
                   <Trash2 class="size-4" />
@@ -1458,11 +1472,11 @@
           </ul>
 
           <div class="flex items-center gap-2">
-            <input class="input w-40" bind:value={audioNameInput} placeholder="Name" />
+            <input class="input w-40" bind:value={audioNameInput} placeholder={t("名称", "Name")} />
             <input class="input flex-1" bind:value={audioUrlInput} placeholder="URL" />
             <button
               class="btn btn-outline btn-square"
-              onclick={addAudioSource}
+              title={t("添加音频源", "Add audio source")} onclick={addAudioSource}
               disabled={!audioNameInput.trim() || !audioUrlInput.trim()}
             >
               <Plus class="size-4" />
@@ -1470,23 +1484,23 @@
           </div>
 
           <div class="flex flex-col gap-2 border-t border-base-300 pt-3">
-            <SettingRow label="Local Audio">
+            <SettingRow label={t("本地音频", "Local Audio")}>
               <select
                 class="select select-sm w-40"
                 value={localAudioType}
                 onchange={(e) => changeLocalAudioType(e.currentTarget.value)}
               >
-                <option value="none">None</option>
-                <option value="anki">Anki Addon</option>
-                <option value="database">Database</option>
+                <option value="none">{t("无", "None")}</option>
+                <option value="anki">{t("Anki 插件", "Anki Addon")}</option>
+                <option value="database">{t("数据库", "Database")}</option>
               </select>
             </SettingRow>
             {#if localAudioType === "database"}
               <div class="flex items-center gap-2">
-                <button class="btn btn-outline btn-sm" onclick={selectLocalAudio}>Select Database</button>
+                <button class="btn btn-outline btn-sm" onclick={selectLocalAudio}>{t("选择数据库", "Select Database")}</button>
                 {#if anki.localAudioPath}
                   <button class="btn btn-outline btn-error btn-sm" onclick={removeLocalAudio}>
-                    Remove {localAudioName}
+                    {t("移除", "Remove")} {localAudioName}
                   </button>
                 {/if}
               </div>
@@ -1500,12 +1514,12 @@
         <div class="card border border-base-300 bg-base-100">
           <div class="card-body gap-4">
             <SettingToggle
-              label="Auto-play on Lookup"
+              label={t("查词时自动播放", "Auto-play on Lookup")}
               bind:checked={anki.audioEnableAutoplay}
               onchange={saveAnki}
             />
             <SettingSlider
-              label="Volume"
+              label={t("音量", "Volume")}
               bind:value={anki.audioVolume}
               display={`${Math.round(anki.audioVolume * 100)}%`}
               min={0}
@@ -1530,7 +1544,7 @@
             </select>
           </SettingRow>
           <p class="text-xs text-base-content/60">
-            {t("使用与你手机 Belldandy 同一个 Google Cloud 项目的 Desktop OAuth 凭据，即可通过 Google Drive 双向同步书籍、进度、高亮、书架与阅读统计。", "Sync your library between Belldandy and Hoshi Reader devices.")}
+            {t("请使用与手机端 Belldandy 同一 Google Cloud 项目下的桌面应用 OAuth 凭据。Google Drive 可双向同步书籍、进度、高亮、书架和阅读统计。", "Sync your library between Belldandy and Hoshi Reader devices.")}
           </p>
         </SettingsSection>
 
@@ -1547,7 +1561,7 @@
               </span>
             </div>
             <label class="flex flex-col gap-1">
-              <span class="text-xs text-base-content/60">Desktop Client ID</span>
+              <span class="text-xs text-base-content/60">{t("桌面客户端 ID (Client ID)", "Desktop Client ID")}</span>
               <input
                 type="text"
                 class="input input-sm w-full font-mono text-xs"
@@ -1557,7 +1571,7 @@
             </label>
             <label class="flex flex-col gap-1">
               <span class="text-xs text-base-content/60">
-                Client Secret {oauthConfig.hasClientSecret ? t("（已保存，留空则保持不变）", "(saved; leave blank to keep)") : ""}
+                {t("客户端密钥 (Client Secret)", "Client Secret")} {oauthConfig.hasClientSecret ? t("（已保存，留空则保持不变）", "(saved; leave blank to keep)") : ""}
               </span>
               <input
                 type="password"
@@ -1581,7 +1595,7 @@
               {/if}
             </div>
             {#if oauthSavedHint}
-              <p class="text-xs text-success">{oauthSavedHint}</p>
+              <p class="text-xs text-success">{oauthSavedHint()}</p>
             {/if}
           </div>
         </div>
@@ -1626,7 +1640,7 @@
             <div class="card border border-base-300 bg-base-100">
               <div class="card-body gap-3">
                 {#if driveStatus.lastSync !== null}
-                  <SettingRow label="Last Sync">
+                  <SettingRow label={t("上次同步", "Last Sync")}>
                     <span class="text-sm text-base-content/60">
                       {lastSyncFormat.format(new Date(driveStatus.lastSync))}
                     </span>
@@ -1638,14 +1652,14 @@
                     onclick={() => transfersDialog?.showModal()}
                   >
                     <span class="flex items-center justify-between">
-                      Queue
+                      {t("同步队列", "Queue")}
                       <span class="flex items-center gap-1">
                         {#if driveStatus.progress}
                           <span class="tabular-nums text-base-content/60">
                             {driveStatus.progress.done} / {driveStatus.progress.total}
                           </span>
                         {:else if failedBooks > 0}
-                          <span class="text-error">{failedBooks} failed</span>
+                          <span class="text-error">{t(`${failedBooks} 本同步失败`, `${failedBooks} failed`)}</span>
                         {:else}
                           <span class="tabular-nums text-base-content/60">{driveStatus.queue.length}</span>
                         {/if}
@@ -1676,7 +1690,7 @@
                 {/if}
                 {#if driveStatus.errorMessage}
                   <p class="select-text whitespace-pre-line text-xs text-error">
-                    {driveStatus.errorMessage}
+                    {uiError(driveStatus.errorMessage)}
                   </p>
                 {/if}
                 <div class="flex items-center gap-2">
@@ -1688,7 +1702,7 @@
                       invoke("gdrive_sync_now");
                     }}
                   >
-                    Sync Now
+                    {t("立即同步", "Sync Now")}
                     {#if isChecking}
                       <span class="loading loading-spinner loading-xs"></span>
                     {/if}
@@ -1698,7 +1712,7 @@
                     disabled={driveStatus.missingBooks === 0}
                     onclick={downloadAllBooks}
                   >
-                    Download All Books
+                    {t("下载全部书籍", "Download All Books")}
                   </button>
                 </div>
               </div>
@@ -1706,9 +1720,9 @@
           {/if}
         {/if}
       {:else if tab === "sasayaki"}
-        <SettingsSection title="Sasayaki (Audiobooks)">
+        <SettingsSection title={t("Sasayaki 有声书", "Sasayaki (Audiobooks)")}>
           <SettingToggle
-            label="Enable"
+            label={t("启用", "Enable")}
             bind:checked={sasayakiConfig.enableSasayaki}
             onchange={saveSasayakiConfig}
           />
@@ -1718,31 +1732,31 @@
           <SasayakiSettings />
         {/if}
       {:else if tab === "presence"}
-        <SettingsSection title="Rich Presence">
+        <SettingsSection title={t("Discord 活动状态", "Rich Presence")}>
           <SettingToggle
-            label="Enable"
+            label={t("启用", "Enable")}
             bind:checked={discordConfig.richPresence}
             onchange={saveDiscordConfig}
           />
         </SettingsSection>
 
         {#if discordConfig.richPresence}
-          <SettingsSection title="Display">
+          <SettingsSection title={t("显示", "Display")}>
             <SettingToggle
-              label="Show Book Title"
+              label={t("显示书名", "Show Book Title")}
               bind:checked={discordConfig.showTitle}
               onchange={saveDiscordConfig}
             />
           </SettingsSection>
 
-          <SettingsSection title="Statistics">
+          <SettingsSection title={t("统计", "Statistics")}>
             <SettingToggle
-              label="Show Characters Read"
+              label={t("显示已读字数", "Show Characters Read")}
               bind:checked={discordConfig.showCharacters}
               onchange={saveDiscordConfig}
             />
             <SettingToggle
-              label="Show Reading Speed"
+              label={t("显示阅读速度", "Show Reading Speed")}
               bind:checked={discordConfig.showReadingSpeed}
               onchange={saveDiscordConfig}
             />
@@ -1750,7 +1764,7 @@
 
           <SettingsSection title="Sasayaki">
             <SettingToggle
-              label="Show Playback Progress"
+              label={t("显示播放进度", "Show Playback Progress")}
               bind:checked={discordConfig.showPlaybackProgress}
               onchange={saveDiscordConfig}
             />
@@ -1758,25 +1772,25 @@
         {/if}
       {:else if tab === "backup"}
         {#each ["Books", "Dictionaries"] as const as folder (folder)}
-          <SettingsSection title={folder}>
+          <SettingsSection title={uiLabel(folder)}>
             <div class="flex gap-2">
               <button
                 class="btn btn-outline btn-sm"
                 onclick={() => backupStorage(folder)}
                 disabled={backupBusy !== null}
               >
-                Backup
+                {t("备份", "Backup")}
               </button>
               <button
                 class="btn btn-outline btn-sm"
                 onclick={() => restoreStorage(folder)}
                 disabled={backupBusy !== null}
               >
-                Restore
+                {t("恢复", "Restore")}
               </button>
             </div>
             {#if folder === "Dictionaries"}
-              <p class="text-xs text-base-content/60">Restoring will overwrite the current collection.</p>
+              <p class="text-xs text-base-content/60">{t("恢复将覆盖现有数据。", "Restoring will overwrite the current collection.")}</p>
             {/if}
           </SettingsSection>
         {/each}
@@ -1784,12 +1798,12 @@
         {#if backupError}
           <div class="alert alert-error">
             <CircleAlert class="size-4" />
-            <pre class="select-text whitespace-pre-wrap font-sans text-sm">{backupError}</pre>
+            <pre class="select-text whitespace-pre-wrap font-sans text-sm">{uiError(backupError)}</pre>
           </div>
         {/if}
       {:else if tab === "input"}
-        <SettingsSection title="Scanning">
-          <SettingRow label="Scan Modifier">
+        <SettingsSection title={t("扫描查词", "Scanning")}>
+          <SettingRow label={t("扫描修饰键", "Scan Modifier")}>
             <button
               class="btn btn-sm min-w-24 {bindingKey === 'scanModifier' ? 'btn-active' : ''}"
               onclick={(e) => startBinding("scanModifier", e.currentTarget)}
@@ -1798,42 +1812,42 @@
               {bindingKey === "scanModifier" ? "…" : hotkeyLabel(hotkeyConfig.scanModifier)}
             </button>
           </SettingRow>
-          <p class="text-xs text-base-content/60">Unbind using Esc to scan on hover.</p>
+          <p class="text-xs text-base-content/60">{t("按 Esc 取消绑定，即可悬停查词。", "Unbind using Esc to scan on hover.")}</p>
           {#if hotkeyConfig.scanModifier === ""}
             <SettingSlider
-              label="Scan Delay"
+              label={t("扫描延迟", "Scan Delay")}
               bind:value={hotkeyConfig.scanDelay}
-              display="{hotkeyConfig.scanDelay} ms"
+              display={`${hotkeyConfig.scanDelay} ${t("毫秒", "ms")}`}
               min={0}
               max={500}
               step={10}
               onchange={saveHotkeyConfig}
             />
           {/if}
-          <SettingRow label="Scan on Click">
+          <SettingRow label={t("点击查词", "Scan on Click")}>
             <select
               class="select select-sm w-36"
               bind:value={hotkeyConfig.clickLookup}
               onchange={onClickLookupChange}
             >
-              <option value="off">Off</option>
-              <option value="left">Left Click</option>
-              <option value="right">Right Click</option>
-              <option value="middle">Middle Click</option>
-              <option value="back">Back Button</option>
-              <option value="forward">Forward Button</option>
+              <option value="off">{t("关闭", "Off")}</option>
+              <option value="left">{t("鼠标左键", "Left Click")}</option>
+              <option value="right">{t("鼠标右键", "Right Click")}</option>
+              <option value="middle">{t("鼠标中键", "Middle Click")}</option>
+              <option value="back">{t("鼠标后退键", "Back Button")}</option>
+              <option value="forward">{t("鼠标前进键", "Forward Button")}</option>
             </select>
           </SettingRow>
           <SettingToggle
-            label="Hide Popup on Cursor Exit"
+            label={t("鼠标移出时隐藏弹窗", "Hide Popup on Cursor Exit")}
             bind:checked={hotkeyConfig.hidePopupOnCursorExit}
             onchange={saveHotkeyConfig}
           />
           {#if hotkeyConfig.hidePopupOnCursorExit}
             <SettingSlider
-              label="Hide Delay"
+              label={t("隐藏延迟", "Hide Delay")}
               bind:value={hotkeyConfig.hidePopupOnCursorExitDelay}
-              display="{hotkeyConfig.hidePopupOnCursorExitDelay} ms"
+              display={`${hotkeyConfig.hidePopupOnCursorExitDelay} ${t("毫秒", "ms")}`}
               min={0}
               max={1000}
               step={50}
@@ -1842,16 +1856,16 @@
           {/if}
         </SettingsSection>
         {#each ["Sasayaki", "Reader", "Popup"] as section}
-          <SettingsSection title={section}>
+          <SettingsSection title={uiLabel(section)}>
             {#if section === "Reader"}
               <SettingToggle
-                label="Disable Mouse Wheel"
+                label={t("禁用鼠标滚轮", "Disable Mouse Wheel")}
                 bind:checked={hotkeyConfig.disableReaderWheel}
                 onchange={saveHotkeyConfig}
               />
             {/if}
             {#each readerHotkeys.filter((binding) => binding.section === section) as binding (binding.key)}
-              <SettingRow label={binding.label}>
+              <SettingRow label={uiLabel(binding.label)}>
                 <button
                   class="btn btn-sm min-w-24 {bindingKey === binding.key ? 'btn-active' : ''}"
                   onclick={(e) => startBinding(binding.key, e.currentTarget)}
@@ -1861,7 +1875,7 @@
                 </button>
               </SettingRow>
               {#if binding.key === "nextEntry"}
-                <SettingRow label="Entry Scroll Modifier">
+                <SettingRow label={t("切换词条修饰键", "Entry Scroll Modifier")}>
                   <button
                     class="btn btn-sm min-w-24 {bindingKey === 'entryScrollModifier' ? 'btn-active' : ''}"
                     onclick={(e) => startBinding("entryScrollModifier", e.currentTarget)}
@@ -1874,16 +1888,16 @@
             {/each}
             {#if section === "Reader"}
               <SettingSlider
-                label="Page Turn Zones"
+                label={t("点击翻页区域", "Page Turn Zones")}
                 bind:value={hotkeyConfig.pageClickZone}
-                display={hotkeyConfig.pageClickZone ? `${hotkeyConfig.pageClickZone}%` : "Off"}
+                display={hotkeyConfig.pageClickZone ? `${hotkeyConfig.pageClickZone}%` : t("关闭", "Off")}
                 min={0}
                 max={50}
                 step={5}
                 onchange={saveHotkeyConfig}
               />
               <SettingToggle
-                label="Reverse Direction in Vertical"
+                label={t("竖排时反转方向", "Reverse Direction in Vertical")}
                 bind:checked={hotkeyConfig.reversePageVertical}
                 onchange={saveHotkeyConfig}
               />
@@ -1891,17 +1905,17 @@
           </SettingsSection>
         {/each}
         {#if bindingError}
-          <p class="select-text text-sm text-error">{bindingError}</p>
+          <p class="select-text text-sm text-error">{bindingError()}</p>
         {/if}
       {:else if anki}
         <div class="card border border-base-300 bg-base-100">
           <div class="card-body flex-row items-center justify-between gap-3 py-3">
             <div>
-              <p class="text-sm font-medium">{t("Anki 卡片 Profile（连接地址与本地音频共享）", "Anki Card Profile")}</p>
+              <p class="text-sm font-medium">{t("Anki 制卡配置（共用连接地址和本地音频）", "Anki Card Profile")}</p>
               <p class="text-xs text-base-content/60">
                 {activeProfile.id === "en"
-                  ? t("当前：English（支持 Lapis-EN / {ipa} / {selected-sense} / {short-sentence}）", "Active: English (Lapis-EN / {ipa} / {selected-sense} / {short-sentence})")
-                  : t("当前：日本語（支持 Lapis / Kiku / Senren）", "Active: Japanese (Lapis / Kiku / Senren)")}
+                  ? t("当前：英语（支持 Lapis-EN / {ipa} / {selected-sense} / {short-sentence}）", "Active: English (Lapis-EN / {ipa} / {selected-sense} / {short-sentence})")
+                  : t("当前：日语（支持 Lapis / Kiku / Senren）", "Active: Japanese (Lapis / Kiku / Senren)")}
               </p>
             </div>
             <div class="join">
@@ -1921,7 +1935,7 @@
           </div>
         </div>
         <SettingsSection title="Anki">
-          <SettingRow label="Enable">
+          <SettingRow label={t("启用", "Enable")}>
             <input
               type="checkbox"
               class="toggle toggle-primary toggle-sm"
@@ -1940,11 +1954,11 @@
               <div class="flex items-center justify-between gap-3">
                 <h2 class="card-title text-base">AnkiConnect</h2>
                 <span class="text-xs text-base-content/60">
-                  {ankiReachable ? "Connected" : "Not connected"}
+                  {ankiReachable ? t("已连接", "Connected") : t("未连接", "Not connected")}
                 </span>
               </div>
               <div class="grid gap-1.5">
-                <label class="text-sm font-medium" for="anki-address">Server URL</label>
+                <label class="text-sm font-medium" for="anki-address">{t("服务器地址", "Server URL")}</label>
                 <div class="join w-full">
                   <input
                     id="anki-address"
@@ -1954,13 +1968,13 @@
                     onchange={saveAnki}
                   />
                   <button class="btn join-item" onclick={connectAnki} disabled={connecting}>
-                    Connect
+                    {t("连接", "Connect")}
                   </button>
                 </div>
               </div>
 
               <div class="grid gap-1.5">
-                <label class="text-sm font-medium" for="anki-key">API Key (optional)</label>
+                <label class="text-sm font-medium" for="anki-key">{t("API 密钥（可选）", "API Key (optional)")}</label>
                 <input
                   id="anki-key"
                   type="password"
@@ -1972,14 +1986,14 @@
 
               {#if ankiReachable}
                 <SettingToggle
-                  label="Force Sync on Adding Card"
+                  label={t("添加卡片后强制同步", "Force Sync on Adding Card")}
                   bind:checked={anki.forceSync}
                   onchange={saveAnki}
                 />
               {/if}
 
               {#if ankiError}
-                <p class="select-text text-sm text-error">{ankiError}</p>
+                <p class="select-text text-sm text-error">{typeof ankiError === "function" ? ankiError() : uiError(ankiError)}</p>
               {/if}
             </div>
           </div>
@@ -1988,14 +2002,14 @@
             <div class="card border border-base-300 bg-base-100">
               <div class="card-body gap-4">
                 <div class="flex items-center justify-between">
-                  <h2 class="card-title text-base">Formats</h2>
+                  <h2 class="card-title text-base">{t("制卡方案", "Formats")}</h2>
                   <button
                     class="btn btn-outline btn-sm"
                     onclick={addCardFormat}
                     disabled={cardFormats.length >= maxFormats}
                   >
                     <Plus class="size-4" />
-                    Add Format
+                    {t("添加方案", "Add Format")}
                   </button>
                 </div>
 
@@ -2005,7 +2019,7 @@
                       class="tab {activeFormat?.id === format.id ? 'tab-active text-primary' : ''}"
                       onclick={() => (selectedFormatId = format.id)}
                     >
-                      {format.name || "Format"}
+                      {formatName(format.name) || t("制卡方案", "Format")}
                     </button>
                   {/each}
                 </div>
@@ -2016,13 +2030,14 @@
                     <input
                       type="text"
                       class="input flex-1"
-                      bind:value={format.name}
+                      value={formatName(format.name)}
+                      oninput={(event) => (format.name = event.currentTarget.value)}
                       onchange={saveAnki}
-                      placeholder="Name"
+                      placeholder={t("名称", "Name")}
                     />
                     <button
                       class="btn btn-ghost btn-square text-base-content/60 hover:text-error"
-                      onclick={() => deleteCardFormat(format)}
+                      title={t("删除制卡方案", "Delete format")} onclick={() => deleteCardFormat(format)}
                       disabled={cardFormats.length <= 1}
                     >
                       <Trash2 class="size-4" />
@@ -2031,7 +2046,7 @@
 
                   <div class="grid grid-cols-2 gap-3">
                     <div class="grid gap-1.5">
-                      <span class="text-sm font-medium">Deck</span>
+                      <span class="text-sm font-medium">{t("牌组", "Deck")}</span>
                       <select
                         class="select w-full"
                         value={format.selectedDeck ?? ""}
@@ -2047,7 +2062,7 @@
                     </div>
 
                     <div class="grid gap-1.5">
-                      <span class="text-sm font-medium">Model</span>
+                      <span class="text-sm font-medium">{t("笔记类型", "Model")}</span>
                       <select
                         class="select w-full"
                         value={format.selectedNoteType ?? ""}
@@ -2063,7 +2078,7 @@
                     </div>
                   </div>
 
-                  <SettingRow label="Icon">
+                  <SettingRow label={t("图标", "Icon")}>
                     <div class="join">
                       {#each formatIcons as icon (icon)}
                         {@const FormatIcon = icon.startsWith("plus-square")
@@ -2087,7 +2102,7 @@
                   </SettingRow>
 
                   <div class="grid gap-2">
-                    <h4 class="text-sm font-medium">Fields</h4>
+                    <h4 class="text-sm font-medium">{t("字段", "Fields")}</h4>
                     {#each noteTypeFields(format) as field (format.selectedNoteType + field)}
                       <div class="grid grid-cols-[8rem_1fr] items-center gap-3">
                         <span class="truncate text-sm text-base-content/60">{field}</span>
@@ -2096,7 +2111,7 @@
                             class="input join-item w-full"
                             value={format.fieldMappings[field] ?? ""}
                             onchange={(e) => setMapping(format, field, e.currentTarget.value)}
-                            placeholder="None"
+                            placeholder={t("无", "None")}
                           />
                           <div class="dropdown dropdown-end" use:dropdownFlip>
                             <div
@@ -2132,13 +2147,13 @@
                       </div>
                     {/each}
                     <div class="grid grid-cols-[8rem_1fr] items-center gap-3">
-                      <span class="truncate text-sm text-base-content/60">Tags</span>
+                      <span class="truncate text-sm text-base-content/60">{t("标签", "Tags")}</span>
                       <input
                         type="text"
                         class="input w-full"
                         bind:value={format.tags}
                         onchange={saveAnki}
-                        placeholder="None"
+                        placeholder={t("无", "None")}
                       />
                     </div>
                   </div>
@@ -2146,8 +2161,8 @@
               </div>
             </div>
 
-            <SettingsSection title="Duplicates">
-              <SettingRow label="Duplicate Scope">
+            <SettingsSection title={t("重复笔记", "Duplicates")}>
+              <SettingRow label={t("查重范围", "Duplicate Scope")}>
                 <select
                   class="select select-sm w-36"
                   bind:value={anki.duplicateScope}
@@ -2159,11 +2174,11 @@
                 </select>
               </SettingRow>
               <SettingToggle
-                label="Check All Models"
+                label={t("检查所有笔记类型", "Check All Models")}
                 bind:checked={anki.checkAllModels}
                 onchange={saveAnki}
               />
-              <SettingRow label="Duplicate Behavior">
+              <SettingRow label={t("重复时", "Duplicate Behavior")}>
                 <select
                   class="select select-sm w-36"
                   bind:value={anki.duplicateBehavior}
@@ -2175,20 +2190,20 @@
                 </select>
               </SettingRow>
               <SettingToggle
-                label="Disable Show Notes Button"
+                label={t("隐藏查看笔记按钮", "Disable Show Notes Button")}
                 bind:checked={anki.disableShowNotes}
                 onchange={saveAnki}
               />
             </SettingsSection>
 
-            <SettingsSection title="Advanced">
+            <SettingsSection title={t("高级设置", "Advanced")}>
               <SettingToggle
-                label="Compact Glossaries"
+                label={t("紧凑释义", "Compact Glossaries")}
                 bind:checked={anki.compactGlossaries}
                 onchange={saveAnki}
               />
               <SettingToggle
-                label="Show All Handlebars"
+                label={t("显示全部模板变量", "Show All Handlebars")}
                 bind:checked={anki.showAllHandlebars}
                 onchange={saveAnki}
               />
@@ -2200,7 +2215,7 @@
                 class="btn btn-ghost btn-sm -mx-2 justify-between px-2 text-sm font-normal"
                 onclick={() => categorizeDialog?.showModal()}
               >
-                Categorize Dictionaries
+                {t("词典分类", "Categorize Dictionaries")}
                 <ChevronRight class="size-4 text-base-content/60" />
               </button>
             </SettingsSection>
@@ -2212,7 +2227,7 @@
 
   <dialog class="modal" bind:this={transfersDialog}>
     <div class="modal-box flex max-h-[80vh] flex-col gap-4">
-      <h3 class="text-base font-semibold">Queue</h3>
+      <h3 class="text-base font-semibold">{t("同步队列", "Queue")}</h3>
 
       <div class="flex min-h-0 flex-col">
         {#if driveStatus.queue.length === 0}
@@ -2221,9 +2236,9 @@
           >
             {#if isChecking}
               <span class="loading loading-spinner loading-xs"></span>
-              Checking for Changes
+              {t("正在检查更改", "Checking for Changes")}
             {:else}
-              All Books Synced
+              {t("所有书籍均已同步", "All Books Synced")}
             {/if}
           </div>
         {:else}
@@ -2267,7 +2282,7 @@
                           </div>
                         {/if}
                         {#if item.error}
-                          <div class="select-text whitespace-pre-line text-xs text-error">{item.error}</div>
+                          <div class="select-text whitespace-pre-line text-xs text-error">{uiError(item.error)}</div>
                         {/if}
                       </div>
                       {#if !item.transfer && driveStatus.progress?.current.includes(item.key)}
@@ -2276,7 +2291,7 @@
                     </li>
                   {/each}
                   {#if section.more > 0}
-                    <li class="list-row justify-center text-xs text-base-content/60">{section.more} more</li>
+                    <li class="list-row justify-center text-xs text-base-content/60">{t(`另有 ${section.more} 项`, `${section.more} more`)}</li>
                   {/if}
                 </ul>
               </div>
@@ -2287,34 +2302,34 @@
 
       <div class="modal-action mt-0">
         <form method="dialog">
-          <button class="btn btn-sm">Done</button>
+          <button class="btn btn-sm">{t("完成", "Done")}</button>
         </form>
       </div>
     </div>
     <form method="dialog" class="modal-backdrop">
-      <button>close</button>
+      <button>{t("关闭", "close")}</button>
     </form>
   </dialog>
 
   <dialog class="modal" bind:this={updateDialog}>
     <div class="modal-box">
-      <h3 class="mb-4 text-base font-semibold">Update Dictionaries</h3>
+      <h3 class="mb-4 text-base font-semibold">{t("更新词典", "Update Dictionaries")}</h3>
       <p class="whitespace-pre-wrap text-sm">{updateMessage}</p>
       <div class="modal-action">
         <form method="dialog" class="flex gap-2">
-          <button class="btn btn-sm">Cancel</button>
-          <button class="btn btn-neutral btn-sm" onclick={runUpdate}>Update</button>
+          <button class="btn btn-sm">{t("取消", "Cancel")}</button>
+          <button class="btn btn-neutral btn-sm" onclick={runUpdate}>{t("更新", "Update")}</button>
         </form>
       </div>
     </div>
     <form method="dialog" class="modal-backdrop">
-      <button>close</button>
+      <button>{t("关闭", "close")}</button>
     </form>
   </dialog>
 
   <dialog class="modal" bind:this={collapsedDialog}>
     <div class="modal-box">
-      <h3 class="mb-4 text-base font-semibold">Collapse Dictionaries</h3>
+      <h3 class="mb-4 text-base font-semibold">{t("折叠词典", "Collapse Dictionaries")}</h3>
       <ul class="list rounded-box border border-base-300">
         {#each termTitles as title (title)}
           <li>
@@ -2334,18 +2349,18 @@
       </ul>
       <div class="modal-action">
         <form method="dialog">
-          <button class="btn btn-sm">Close</button>
+          <button class="btn btn-sm">{t("关闭", "Close")}</button>
         </form>
       </div>
     </div>
     <form method="dialog" class="modal-backdrop">
-      <button>close</button>
+      <button>{t("关闭", "close")}</button>
     </form>
   </dialog>
 
   <dialog class="modal" bind:this={categorizeDialog}>
     <div class="modal-box">
-      <h3 class="mb-4 text-base font-semibold">Categorize Dictionaries</h3>
+      <h3 class="mb-4 text-base font-semibold">{t("词典分类", "Categorize Dictionaries")}</h3>
       <ul class="list rounded-box border border-base-300">
         {#each shownDictionaries.term as dict (dict.fileName)}
           <li class="list-row">
@@ -2367,12 +2382,12 @@
       </ul>
       <div class="modal-action">
         <form method="dialog">
-          <button class="btn btn-sm">Close</button>
+          <button class="btn btn-sm">{t("关闭", "Close")}</button>
         </form>
       </div>
     </div>
     <form method="dialog" class="modal-backdrop">
-      <button>close</button>
+      <button>{t("关闭", "close")}</button>
     </form>
   </dialog>
 </div>

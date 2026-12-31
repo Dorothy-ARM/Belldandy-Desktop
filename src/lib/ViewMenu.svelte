@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t, uiLabel } from "./i18n.svelte";
   import { ALargeSmall, ArrowDown, ArrowUp, Check, Clock, GripVertical, Hourglass, Percent, SlidersHorizontal, UserPen } from "@lucide/svelte";
   import MojiIcon from "./MojiIcon.svelte";
   import { saveShellConfig, shellConfig } from "./shellConfig.svelte";
@@ -54,13 +55,13 @@
 </script>
 
 <div bind:this={menu} class="dropdown dropdown-end dropdown-open">
-  <button class="btn btn-ghost btn-sm btn-square" onclick={() => (open = !open)}>
+  <button class="btn btn-ghost btn-sm btn-square" title={t("排序与视图", "Sort and view")} onclick={() => (open = !open)}>
     <SlidersHorizontal class="size-4" />
   </button>
   {#if open}
     <div class="dropdown-content z-10 mt-1 flex w-56 flex-col gap-1 rounded-box border border-base-300 bg-base-100 p-2 shadow-md">
       <ul class="menu w-full p-0">
-        <li class="menu-title">Sorting by...</li>
+        <li class="menu-title">{t("排序方式", "Sorting by...")}</li>
         {#each options as [value, Icon] (value)}
           <li>
             <button
@@ -68,7 +69,7 @@
               onclick={() => pick(value)}
             >
               <Icon class="size-4" />
-              {value}
+              {uiLabel(value)}
               {#if option === value}
                 {#if (value === "Title" || value === "Author") !== reversed}
                   <ArrowUp class="ml-auto size-3.5" />
@@ -86,11 +87,11 @@
               onclick={() => pick("Custom")}
             >
               <GripVertical class="size-4" />
-              Custom
+              {t("自定义", "Custom")}
             </button>
           </li>
         {/if}
-        <li class="menu-title">Layout</li>
+        <li class="menu-title">{t("布局", "Layout")}</li>
       </ul>
       <div class="join w-full px-1">
         {#each ["Grid", "List"] as const as layout (layout)}
@@ -101,13 +102,13 @@
               saveShellConfig();
             }}
           >
-            {layout}
+            {uiLabel(layout)}
           </button>
         {/each}
       </div>
       {#if shellConfig.bookshelfLayout === "Grid"}
         <ul class="menu w-full p-0">
-          <li class="menu-title">Show</li>
+          <li class="menu-title">{t("显示内容", "Show")}</li>
           {#each shown as [label, key] (key)}
             <li>
               <button
@@ -116,7 +117,7 @@
                   saveShellConfig();
                 }}
               >
-                {label}
+                {uiLabel(label)}
                 {#if shellConfig[key]}
                   <Check class="ml-auto size-3.5" />
                 {/if}
@@ -126,7 +127,7 @@
         </ul>
       {/if}
       <ul class="menu w-full p-0">
-        <li class="menu-title">Covers</li>
+        <li class="menu-title">{t("封面", "Covers")}</li>
       </ul>
       <div class="join w-full px-1 pb-1">
         {#each ["Show", "Blur", "Hide"] as const as mode (mode)}
@@ -137,7 +138,7 @@
               saveShellConfig();
             }}
           >
-            {mode}
+            {uiLabel(mode)}
           </button>
         {/each}
       </div>

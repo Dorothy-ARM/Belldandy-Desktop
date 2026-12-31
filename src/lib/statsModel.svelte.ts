@@ -1,3 +1,4 @@
+import { t, uiConfig } from "./i18n.svelte";
 import { invoke } from "@tauri-apps/api/core";
 import { statsConfig } from "./statsConfig.svelte";
 import type { BookMetadata, BookStatistics, ReadingDay, StatisticsPeriod } from "./types";
@@ -59,8 +60,10 @@ export function formatUnits(seconds: number): string {
   const total = Math.round(seconds / 60);
   const hours = Math.trunc(total / 60);
   const minutes = total % 60;
-  if (hours === 0) return `${minutes}m`;
-  return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`;
+  const mins = `${minutes}${t(" 分钟", "m")}`;
+  const hrs = `${hours}${t(" 小时", "h")}`;
+  if (hours === 0) return mins;
+  return minutes === 0 ? hrs : `${hrs} ${mins}`;
 }
 
 export function formatMinuteSecond(seconds: number): string {
@@ -68,9 +71,9 @@ export function formatMinuteSecond(seconds: number): string {
   return `${Math.trunc(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
-const number = new Intl.NumberFormat();
+const numbers = { "zh-CN": new Intl.NumberFormat("zh-CN"), en: new Intl.NumberFormat("en") };
 export function formatNumber(value: number): string {
-  return number.format(value);
+  return numbers[uiConfig.locale].format(value);
 }
 
 function emptyDay(key: string): ReadingDay {

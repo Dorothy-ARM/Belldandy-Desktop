@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n.svelte";
   import { getVersion } from "@tauri-apps/api/app";
   import { invoke } from "@tauri-apps/api/core";
   import { persisted } from "./persisted.svelte";
@@ -53,7 +54,7 @@
     </div>
     <div class="modal-action">
       <form method="dialog">
-        <button class="btn btn-primary btn-sm">Continue</button>
+        <button class="btn btn-primary btn-sm">{t("继续", "Continue")}</button>
       </form>
     </div>
   </div>

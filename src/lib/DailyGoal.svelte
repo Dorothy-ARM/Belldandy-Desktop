@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t, uiConfig } from "./i18n.svelte";
   import GoalGauge from "./GoalGauge.svelte";
   import { statsConfig } from "./statsConfig.svelte";
   import {
@@ -30,14 +31,14 @@
         : formatNumber(best.charactersRead),
   );
 
-  const dayMonth = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
-  const dayMonthYear = new Intl.DateTimeFormat(undefined, {
+  const dayMonth = $derived(new Intl.DateTimeFormat(uiConfig.locale, { month: "short", day: "numeric" }));
+  const dayMonthYear = $derived(new Intl.DateTimeFormat(uiConfig.locale, {
     month: "short",
     day: "numeric",
     year: "numeric",
-  });
-  const monthOnly = new Intl.DateTimeFormat(undefined, { month: "narrow" });
-  const weekdayNarrow = new Intl.DateTimeFormat(undefined, { weekday: "narrow" });
+  }));
+  const monthOnly = $derived(new Intl.DateTimeFormat(uiConfig.locale, { month: "narrow" }));
+  const weekdayNarrow = $derived(new Intl.DateTimeFormat(uiConfig.locale, { weekday: "narrow" }));
 
   function streakDate(key: string): string {
     const date = keyToDate(key);
@@ -62,9 +63,9 @@
 
   const cells = $derived(weeks.flatMap((week) => week.days));
 
-  const weekdayLabels = Array.from({ length: 7 }, (_, offset) =>
+  const weekdayLabels = $derived(Array.from({ length: 7 }, (_, offset) =>
     offset % 2 === 0 ? weekdayNarrow.format(addDays(new Date(2024, 0, 7), firstWeekday() + offset)) : "",
-  );
+  ));
 
   const columns = $derived(`repeat(${weeks.length}, 0.625rem)`);
 
@@ -96,17 +97,17 @@
         class="grid min-w-[19rem] flex-1 grid-cols-2 rounded-box border border-base-300 [&>*]:border-base-300 [&>*:nth-child(odd)]:border-e [&>*:nth-child(-n+2)]:border-b"
       >
         <div class="flex flex-col px-4 py-3">
-          <span class="text-xs text-base-content/60">Current Streak</span>
-          <span class="text-lg font-medium tabular-nums">{streak.current.count} days</span>
+          <span class="text-xs text-base-content/60">{t("当前连续达标", "Current Streak")}</span>
+          <span class="text-lg font-medium tabular-nums">{streak.current.count} {t("天", "days")}</span>
           {#if streak.current.count > 0}
             <span class="text-xs text-base-content/60 tabular-nums">
-              since {streakDate(streak.current.from)}
+              {t("始于", "since")} {streakDate(streak.current.from)}
             </span>
           {/if}
         </div>
         <div class="flex flex-col px-4 py-3">
-          <span class="text-xs text-base-content/60">Longest Streak</span>
-          <span class="text-lg font-medium tabular-nums">{streak.longest.count} days</span>
+          <span class="text-xs text-base-content/60">{t("最长连续达标", "Longest Streak")}</span>
+          <span class="text-lg font-medium tabular-nums">{streak.longest.count} {t("天", "days")}</span>
           {#if streak.longest.count > 0}
             <span class="text-xs text-base-content/60 tabular-nums">
               {streak.longest.from === streak.longest.to
@@ -116,14 +117,14 @@
           {/if}
         </div>
         <div class="flex flex-col px-4 py-3">
-          <span class="text-xs text-base-content/60">Days Met</span>
-          <span class="text-lg font-medium tabular-nums">{model.goalDates.length} days</span>
+          <span class="text-xs text-base-content/60">{t("达标天数", "Days Met")}</span>
+          <span class="text-lg font-medium tabular-nums">{model.goalDates.length} {t("天", "days")}</span>
           <span class="text-xs text-base-content/60 tabular-nums">
-            of {model.days.length} days read
+            {t(`共阅读 ${model.days.length} 天`, `of ${model.days.length} days read`)}
           </span>
         </div>
         <div class="flex flex-col px-4 py-3">
-          <span class="text-xs text-base-content/60">Best Day</span>
+          <span class="text-xs text-base-content/60">{t("最佳单日记录", "Best Day")}</span>
           <span class="text-lg font-medium tabular-nums">{bestValue}</span>
           {#if best}
             <span class="text-xs text-base-content/60 tabular-nums">{streakDate(best.dateKey)}</span>
@@ -175,8 +176,8 @@
     </div>
 
     <div class="flex items-center gap-3.5 text-xs text-base-content/60">
-      <span class="flex items-center gap-1.5"><span class="size-2.5 rounded-[2.5px] border border-primary"></span>Read</span>
-      <span class="flex items-center gap-1.5"><span class="size-2.5 rounded-[2.5px] bg-primary"></span>Goal met</span>
+      <span class="flex items-center gap-1.5"><span class="size-2.5 rounded-[2.5px] border border-primary"></span>{t("已阅读", "Read")}</span>
+      <span class="flex items-center gap-1.5"><span class="size-2.5 rounded-[2.5px] bg-primary"></span>{t("已达标", "Goal met")}</span>
     </div>
   </div>
 </div>
@@ -190,6 +191,6 @@
     style:transform={hoveredDay.below ? "translateX(-50%)" : "translate(-50%, -100%)"}
   >
     <span class="font-semibold">{dayMonthYear.format(keyToDate(hoveredDay.key))}</span>
-    <span>{formatUnits(day?.readingTime ?? 0)}, {day?.charactersRead ?? 0} characters</span>
+    <span>{formatUnits(day?.readingTime ?? 0)}{t("，", ", ")}{day?.charactersRead ?? 0} {t("字", "characters")}</span>
   </div>
 {/if}

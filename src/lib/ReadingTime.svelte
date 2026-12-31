@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t, uiConfig, uiLabel } from "./i18n.svelte";
   import { ChevronLeft, ChevronRight, TrendingDown, TrendingUp } from "@lucide/svelte";
   import {
     formatUnits,
@@ -22,17 +23,17 @@
     ),
   );
 
-  const weekdayNarrow = new Intl.DateTimeFormat(undefined, { weekday: "narrow" });
-  const monthNarrow = new Intl.DateTimeFormat(undefined, { month: "narrow" });
-  const monthShortYear = new Intl.DateTimeFormat(undefined, { month: "short", year: "2-digit" });
-  const dayOnly = new Intl.DateTimeFormat(undefined, { day: "numeric" });
-  const dayMonth = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
-  const weekdayDayMonth = new Intl.DateTimeFormat(undefined, {
+  const weekdayNarrow = $derived(new Intl.DateTimeFormat(uiConfig.locale, { weekday: "narrow" }));
+  const monthNarrow = $derived(new Intl.DateTimeFormat(uiConfig.locale, { month: "narrow" }));
+  const monthShortYear = $derived(new Intl.DateTimeFormat(uiConfig.locale, { month: "short", year: "2-digit" }));
+  const dayOnly = $derived(new Intl.DateTimeFormat(uiConfig.locale, { day: "numeric" }));
+  const dayMonth = $derived(new Intl.DateTimeFormat(uiConfig.locale, { month: "short", day: "numeric" }));
+  const weekdayDayMonth = $derived(new Intl.DateTimeFormat(uiConfig.locale, {
     weekday: "short",
     month: "short",
     day: "numeric",
-  });
-  const monthYear = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" });
+  }));
+  const monthYear = $derived(new Intl.DateTimeFormat(uiConfig.locale, { month: "long", year: "numeric" }));
 
   function axisLabel(key: string, position: number): string {
     const date = keyToDate(key);
@@ -49,7 +50,7 @@
   }
 
   const periodTitle = $derived.by(() => {
-    if (model.period === "All") return "All Time";
+    if (model.period === "All") return t("全部时间", "All Time");
     const start = model.periodStart(model.referenceDate)!;
     switch (model.period) {
       case "Week": {
@@ -65,17 +66,17 @@
 
   const headline = $derived.by(() => {
     const selected = model.selectedDay;
-    if (!selected) return `${periodTitle} Average`;
+    if (!selected) return `${periodTitle} ${t("平均值", "Average")}`;
     const date = keyToDate(selected.dateKey);
     return model.bucketUnit === "month" ? monthYear.format(date) : weekdayDayMonth.format(date);
   });
 
   const deltaLabel = $derived(
     model.period === "Week"
-      ? "from previous week"
+      ? t("较上周", "from previous week")
       : model.period === "Month"
-        ? "from previous month"
-        : "from previous year",
+        ? t("较上月", "from previous month")
+        : t("较上年", "from previous year"),
   );
 </script>
 
@@ -87,7 +88,7 @@
           class="btn join-item btn-sm flex-1 {model.period === period ? 'btn-active' : ''}"
           onclick={() => model.setPeriod(period)}
         >
-          {period}
+          {uiLabel(period)}
         </button>
       {/each}
     </div>
@@ -105,7 +106,7 @@
             {:else}
               <TrendingDown class="size-3.5" />
             {/if}
-            {Math.abs(Math.round(model.readingTimeDelta))}% {deltaLabel}
+            {t(`${deltaLabel} ${Math.abs(Math.round(model.readingTimeDelta))}%`, `${Math.abs(Math.round(model.readingTimeDelta))}% ${deltaLabel}`)}
           </span>
         {/if}
         {#if model.period !== "All"}
@@ -113,14 +114,14 @@
             <button
               class="btn join-item btn-ghost btn-xs"
               disabled={index <= 0}
-              onclick={() => model.setReferenceDate(model.referenceDates[index - 1])}
+              title={t("上一时段", "Previous period")} onclick={() => model.setReferenceDate(model.referenceDates[index - 1])}
             >
               <ChevronLeft class="size-4" />
             </button>
             <button
               class="btn join-item btn-ghost btn-xs"
               disabled={index < 0 || index >= model.referenceDates.length - 1}
-              onclick={() => model.setReferenceDate(model.referenceDates[index + 1])}
+              title={t("下一时段", "Next period")} onclick={() => model.setReferenceDate(model.referenceDates[index + 1])}
             >
               <ChevronRight class="size-4" />
             </button>
@@ -143,7 +144,7 @@
               style="bottom: {Math.min((average / 3600 / maxHours) * 100, 100)}%"
             >
               <span class="absolute left-full -translate-y-1/2 pl-1 text-[10px] whitespace-nowrap text-primary">
-                avg
+                {t("平均", "avg")}
               </span>
             </div>
           {/if}
@@ -177,8 +178,8 @@
           {/each}
         </div>
       </div>
-      <div class="flex w-5 shrink-0 flex-col justify-between pb-[18px] text-[10px] text-base-content/60">
-        <span>{maxHours}h</span>
+      <div class="flex min-w-5 shrink-0 flex-col justify-between whitespace-nowrap pb-[18px] text-[10px] text-base-content/60">
+        <span>{maxHours}{t("小时", "h")}</span>
         <span>0</span>
       </div>
     </div>

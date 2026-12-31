@@ -77,6 +77,11 @@
         color: var(--text-color);
       }
       #search-text.visible { display: block; }
+      .bd-no-entries {
+        padding: calc(20px * var(--popup-scale));
+        text-align: center;
+        opacity: 0.65;
+      }
       #search-text > span.matched { background-color: rgba(160, 160, 160, 0.4); }
       #entries-container {
         flex: 1 1 0;
@@ -193,6 +198,9 @@
         gap: 6px;
         padding: 8px 10px;
         border-bottom: 1px solid rgba(128, 128, 128, 0.25);
+      }
+      .bd-sense-dir-header input, #bd-sense-dir-overlay button, .bd-sense-pick, .bd-sense-dir-btn {
+        font-family: inherit;
       }
       .bd-sense-dir-header input {
         flex: 1;
@@ -461,6 +469,8 @@
         window.popupScanDelay = popup.scanDelay;
         window.popupClickLookup = popup.clickLookup;
         window.hoshiContentLanguage = popup.contentLanguage || "ja";
+        document.body.dataset.profile = window.hoshiContentLanguage;
+        setPopupLocale(popup.locale, popup.labels);
         if (window.hoshiContentLanguage === "en") {
           window.scanNonJapaneseText = true;
         }
@@ -537,10 +547,18 @@
         if (!searchTextEl || !searchTextEl.classList.contains("visible")) return;
         const container = document.getElementById("entries-container");
         if (container && container.firstChild !== searchTextEl) container.prepend(searchTextEl);
+        if (container && window.entryCount === 0 && container.childElementCount === 1) {
+          container.append(el("div", {
+            className: "bd-no-entries",
+            "data-bd-label": "noEntries",
+            textContent: popupLabels.noEntries,
+          }));
+        }
       }
 
       function applySearchText(text, size) {
         if (!searchTextEl) return;
+        document.querySelector(".bd-no-entries")?.remove();
         if (typeof size === "number") {
           document.documentElement.style.setProperty("--search-text-size", size + "px");
         }

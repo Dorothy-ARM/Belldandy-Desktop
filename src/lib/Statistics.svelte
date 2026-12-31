@@ -90,7 +90,7 @@
               <li class="list-row items-center py-2.5">
                 <span class="list-col-grow text-sm">{t("阅读速度", "Reading Speed")}</span>
                 <span class="text-sm text-base-content/70 tabular-nums">
-                  {formatNumber(readingSpeed(model.summary))} / h
+                  {formatNumber(readingSpeed(model.summary))} {t("字/小时", "/ h")}
                 </span>
               </li>
               {#if model.selectedDay === null}
@@ -147,11 +147,11 @@
                   </button>
                   <div class="hidden w-24 flex-col items-end @2xl:flex">
                     <span class="text-sm tabular-nums">{formatNumber(book.charactersRead)}</span>
-                    <span class="text-xs text-base-content/50">Characters</span>
+                    <span class="text-xs text-base-content/50">{t("字数", "Characters")}</span>
                   </div>
                   <div class="hidden w-24 flex-col items-end @2xl:flex">
-                    <span class="text-sm tabular-nums">{formatNumber(readingSpeed(book))} / h</span>
-                    <span class="text-xs text-base-content/50">Reading Speed</span>
+                    <span class="text-sm tabular-nums">{formatNumber(readingSpeed(book))} {t("字/小时", "/ h")}</span>
+                    <span class="text-xs text-base-content/50">{t("阅读速度", "Reading Speed")}</span>
                   </div>
                 </li>
               {/each}
@@ -162,7 +162,7 @@
               class="btn btn-ghost btn-sm self-start"
               onclick={() => (model.visibleBookCount += 5)}
             >
-              Show More
+              {t("显示更多", "Show More")}
             </button>
           {/if}
         </section>
@@ -176,14 +176,14 @@
 <dialog class="modal" bind:this={settingsDialog}>
   <div class="modal-box flex max-w-md flex-col gap-6">
     <div class="flex items-center justify-between">
-      <h3 class="text-base font-semibold">Statistics Settings</h3>
+      <h3 class="text-base font-semibold">{t("统计设置", "Statistics Settings")}</h3>
       <form method="dialog">
-        <button class="btn btn-ghost btn-sm btn-square"><X class="size-4" /></button>
+        <button class="btn btn-ghost btn-sm btn-square" title={t("关闭", "Close")}><X class="size-4" /></button>
       </form>
     </div>
     <StatisticsSettings />
   </div>
   <form method="dialog" class="modal-backdrop">
-    <button>close</button>
+    <button>{t("关闭", "close")}</button>
   </form>
 </dialog>

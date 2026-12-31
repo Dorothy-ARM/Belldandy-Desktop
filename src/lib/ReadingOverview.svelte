@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import type { Snippet } from "svelte";
   import { Archive, BookCheck, Cloud, Plus } from "@lucide/svelte";
@@ -50,7 +51,8 @@
     const speed = readingSpeed(totals);
     const count = readingInfo[book.id]?.characterCount ?? book.characterCount ?? 0;
     if (count === 0 || speed === 0) return null;
-    return `${formatUnits((count * (1 - book.progress) * 3600) / speed)} left`;
+    const remaining = formatUnits((count * (1 - book.progress) * 3600) / speed);
+    return t(`还需 ${remaining}`, `${remaining} left`);
   }
 
   $effect(() => {
@@ -135,7 +137,7 @@
 
 <div class="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
   <div class="@container flex flex-col gap-6 p-5">
-    <h1 class="text-xl font-semibold">Home</h1>
+    <h1 class="text-xl font-semibold">{t("首页", "Home")}</h1>
 
     {#if !statsConfig.statisticsHideOnHome}
       <HomeStatistics {model} onOpen={onStatistics} />
@@ -143,7 +145,7 @@
 
     <div class="grid items-start gap-7 @3xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
       <section class="@container/reading flex min-w-0 flex-col gap-3">
-        <h2 class="text-xs font-medium">Currently Reading</h2>
+        <h2 class="text-xs font-medium">{t("正在阅读", "Currently Reading")}</h2>
 
         {#if readingBooks.length > 0}
           {#each visibleReadingBooks as book, index (book.id)}
@@ -161,7 +163,7 @@
                 <span>{@render details(book)}</span>
                 {#if chapter}
                   <span class="flex flex-col gap-1">
-                    <span class="text-[11px] text-base-content/60">Current chapter</span>
+                    <span class="text-[11px] text-base-content/60">{t("当前章节", "Current chapter")}</span>
                     <span class="line-clamp-2 text-sm">{chapter}</span>
                   </span>
                 {/if}
@@ -178,7 +180,7 @@
                   </span>
                 {/if}
                 <span class="flex flex-col gap-1 text-xs text-base-content/60 {remaining || book.charactersTotal > 0 ? '' : '@xl/reading:mt-auto'}">
-                  <span class="text-[11px]">Last read</span>
+                  <span class="text-[11px]">{t("上次阅读", "Last read")}</span>
                   <span>{relativeDate(book.lastAccess)}</span>
                 </span>
               </span>
@@ -186,23 +188,23 @@
           {/each}
           {#if readingBooks.length > 4}
             <button class="btn btn-ghost btn-sm self-start" onclick={() => (showAllReading = !showAllReading)}>
-              {showAllReading ? "Show less" : "Show more"}
+              {showAllReading ? t("收起", "Show less") : t("展开更多", "Show more")}
             </button>
           {/if}
         {:else}
           <div class="flex flex-col items-start gap-3 rounded-lg border border-base-300 bg-base-200/40 p-5">
             <BookCheck class="size-6 text-base-content/50" />
-            <h3 class="text-sm font-medium">No books in progress.</h3>
+            <h3 class="text-sm font-medium">{t("暂无在读书籍", "No books in progress.")}</h3>
           </div>
         {/if}
       </section>
 
       <section class="flex min-w-0 flex-col gap-4 border-t border-base-300 pt-5 @3xl:border-t-0 @3xl:border-l @3xl:pt-0 @3xl:pl-6">
         <div class="flex items-center justify-between gap-3">
-          <h2 class="text-xs font-medium">Recently Imported</h2>
+          <h2 class="text-xs font-medium">{t("最近导入", "Recently Imported")}</h2>
           <button class="btn btn-neutral btn-sm" onclick={onImport}>
             <Plus class="size-4" />
-            Import
+            {t("导入", "Import")}
           </button>
         </div>
         {#if recentBooks.length > 0}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n.svelte";
   import { Highlighter, Trash2 } from "@lucide/svelte";
   import { highlightColors, type BookHighlight } from "./highlights";
   import { relativeDate } from "./relativeDate";
@@ -47,7 +48,7 @@
 <div class="min-h-0 flex-1 overflow-y-auto">
   {#if highlights.length === 0}
     <div class="flex flex-col items-center gap-2 py-6 text-base-content/50">
-      <Highlighter class="size-8" /><span class="text-sm">No Highlights</span>
+      <Highlighter class="size-8" /><span class="text-sm">{t("暂无高亮", "No Highlights")}</span>
     </div>
   {:else}
     {#each sections as section (section.spine)}
@@ -61,7 +62,7 @@
                 <span>{dateLabel(highlight.createdAt)}</span><span>{positionLabel(highlight.character)}</span>
               </span>
             </button>
-            <button class="btn btn-ghost btn-xs btn-square absolute top-3 right-4 text-base-content/50 hover:text-error" title="Delete" onclick={() => onDelete(highlight)}><Trash2 class="size-3.5" /></button>
+            <button class="btn btn-ghost btn-xs btn-square absolute top-3 right-4 text-base-content/50 hover:text-error" title={t("删除", "Delete")} onclick={() => onDelete(highlight)}><Trash2 class="size-3.5" /></button>
           </li>
         {/each}
       </ul>

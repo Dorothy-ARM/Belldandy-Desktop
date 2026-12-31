@@ -4,7 +4,7 @@
   import { Plus, Trash2 } from "@lucide/svelte";
   import { defaultFonts, readerConfig, saveReaderConfig } from "./readerConfig.svelte";
   import type { ProgressCount } from "./readerConfig.svelte";
-  import { setUiLocale, t, uiConfig } from "./i18n.svelte";
+  import { setUiLocale, t, uiConfig, uiLabel } from "./i18n.svelte";
   import SettingGroup from "./SettingGroup.svelte";
   import SettingsSection from "./SettingsSection.svelte";
   import SettingRow from "./SettingRow.svelte";
@@ -70,7 +70,7 @@
 
   async function importFont() {
     const path = await open({
-      filters: [{ name: "Font", extensions: ["ttf", "otf", "ttc", "woff", "woff2"] }],
+      filters: [{ name: t("字体", "Font"), extensions: ["ttf", "otf", "ttc", "woff", "woff2"] }],
     });
     if (!path) return;
     await invoke("import_fonts", { paths: [path] });
@@ -78,7 +78,9 @@
   }
 
   async function deleteSelectedFont() {
-    if (!(await ask(`Delete "${readerConfig.selectedFont}"?`, { kind: "warning" }))) return;
+    if (!(await ask(t(`删除字体“${readerConfig.selectedFont}”？`, `Delete "${readerConfig.selectedFont}"?`), {
+      kind: "warning", okLabel: t("删除", "Delete"), cancelLabel: t("取消", "Cancel"),
+    }))) return;
     await invoke("delete_font", { fileName: readerConfig.selectedFontFile });
     readerConfig.selectedFont = defaultFonts[0];
     readerConfig.selectedFontFile = "";
@@ -91,7 +93,7 @@
   let themeName = $state("");
 
   function openThemeDialog() {
-    themeName = `Theme ${readerConfig.customThemes.length + 1}`;
+    themeName = `${t("主题", "Theme")} ${readerConfig.customThemes.length + 1}`;
     themeDialog?.showModal();
   }
 
@@ -127,7 +129,7 @@
 {#snippet themeOptions()}
   {#if readerConfig.theme === "System"}
     <SettingToggle
-      label="Use Sepia as Light Theme"
+      label={t("浅色主题使用羊皮纸色", "Use Sepia as Light Theme")}
       {compact}
       bind:checked={readerConfig.systemLightSepia}
       onchange={saveReaderConfig}
@@ -135,14 +137,14 @@
   {/if}
   {#if readerConfig.theme === "Sepia"}
     <SettingToggle
-      label="Invert in System Dark Theme"
+      label={t("系统深色模式下反转颜色", "Invert in System Dark Theme")}
       {compact}
       bind:checked={readerConfig.sepiaInvertInDark}
       onchange={saveReaderConfig}
     />
   {/if}
   {#if readerConfig.theme === "Custom"}
-    <SettingRow label="Theme" {compact}>
+    <SettingRow label={t("主题", "Theme")} {compact}>
       <div class="flex items-center gap-2">
         <select
           class="select select-sm w-36"
@@ -153,22 +155,22 @@
           }}
         >
           {#each readerConfig.customThemes as theme, index (index)}
-            <option value={index}>{theme.name}</option>
+            <option value={index}>{theme.name === "Default" ? t("默认", "Default") : theme.name}</option>
           {/each}
         </select>
-        <button class="btn btn-sm btn-square" onclick={openThemeDialog}>
+        <button class="btn btn-sm btn-square" title={t("新建主题", "New theme")} onclick={openThemeDialog}>
           <Plus class="size-4" />
         </button>
         <button
           class="btn btn-ghost btn-sm btn-square text-base-content/60 hover:text-error"
           disabled={readerConfig.customThemes.length === 1}
-          onclick={deleteCustomTheme}
+          title={t("删除主题", "Delete theme")} onclick={deleteCustomTheme}
         >
           <Trash2 class="size-4" />
         </button>
       </div>
     </SettingRow>
-    <SettingRow label="Interface" {compact}>
+    <SettingRow label={t("界面配色", "Interface")} {compact}>
       <div class="join">
         {#each ["System", "Light", "Dark"] as const as theme (theme)}
           <button
@@ -178,7 +180,7 @@
               saveReaderConfig();
             }}
           >
-            {theme}
+            {uiLabel(theme)}
           </button>
         {/each}
       </div>
@@ -200,9 +202,9 @@
 {/snippet}
 
 {#snippet text()}
-  <SettingRow label={compact ? "Orientation" : "Text Orientation"} {compact}>
+  <SettingRow label={t(compact ? "方向" : "文字方向", compact ? "Orientation" : "Text Orientation")} {compact}>
     <div class="join">
-      {#each [["縦", true], ["横", false]] as const as [label, vertical] (label)}
+      {#each [[t("竖排", "Vertical"), true], [t("横排", "Horizontal"), false]] as const as [label, vertical] (label)}
         <button
           class="btn join-item btn-sm {readerConfig.verticalWriting === vertical ? 'btn-active' : ''}"
           onclick={() => {
@@ -216,10 +218,10 @@
       {/each}
     </div>
   </SettingRow>
-  <SettingRow label="Font" {compact}>
+  <SettingRow label={t("字体", "Font")} {compact}>
     <div class="flex min-w-0 flex-1 items-center justify-end gap-2">
       {#if !compact && readerConfig.selectedFontFile}
-        <button class="btn btn-ghost btn-sm btn-square text-base-content/60 hover:text-error" onclick={deleteSelectedFont}>
+        <button class="btn btn-ghost btn-sm btn-square text-base-content/60 hover:text-error" title={t("删除字体", "Delete font")} onclick={deleteSelectedFont}>
           <Trash2 class="size-4" />
         </button>
       {/if}
@@ -238,7 +240,7 @@
         </select>
         <span class="pointer-events-none absolute inset-y-0 right-3 left-3 truncate text-xs leading-8">{readerConfig.selectedFont}</span>
       </div>
-      <button class="btn btn-sm btn-square shrink-0" onclick={importFont}>
+      <button class="btn btn-sm btn-square shrink-0" title={t("导入字体", "Import font")} onclick={importFont}>
         <Plus class="size-4" />
       </button>
     </div>
@@ -246,7 +248,7 @@
   {#await fontWeights then faces}
     {@const weights = Object.keys(faces).map(Number)}
     {#if weights.length > 1}
-      <SettingRow label="Weight" {compact}>
+      <SettingRow label={t("字重", "Weight")} {compact}>
         <select
           class="select select-sm w-36"
           value={readerConfig.fontWeights[readerConfig.selectedFont] ?? regularWeight(weights)}
@@ -256,28 +258,28 @@
           }}
         >
           {#each weights as weight (weight)}
-            <option value={weight}>{faces[weight]}</option>
+            <option value={weight}>{faces[weight] === "Light" ? t("细体", "Light") : uiLabel(faces[weight])}</option>
           {/each}
         </select>
       </SettingRow>
     {/if}
   {/await}
   <SettingStepper
-    label="Font Size"
+    label={t("字号", "Font Size")}
     {compact}
     bind:value={readerConfig.fontSize}
     min={16}
     max={40}
     onchange={() => save(onRestyle)}
   />
-  <SettingRow label="Hide Furigana" {compact}>
+  <SettingRow label={t("隐藏振假名", "Hide Furigana")} {compact}>
     <select
       class="select select-sm w-36"
       bind:value={readerConfig.furiganaMode}
       onchange={() => save(onReload)}
     >
       {#each ["Off", "Dimmed", "Toggle", "Hidden"] as const as mode (mode)}
-        <option value={mode}>{mode}</option>
+        <option value={mode}>{uiLabel(mode)}</option>
       {/each}
     </select>
   </SettingRow>
@@ -285,17 +287,17 @@
 
 {#snippet paragraph()}
   <SettingToggle
-    label="Paragraph Mode"
+    label={t("段落模式", "Paragraph Mode")}
     {compact}
     bind:checked={readerConfig.paragraphMode}
     onchange={() => save(onReload)}
   />
   {#if readerConfig.paragraphMode}
     <SettingSlider
-      label="Max Sentences per Page"
+      label={t("每页最多句数", "Max Sentences per Page")}
       {compact}
       bind:value={readerConfig.maxSentencesPerPage}
-      display={readerConfig.maxSentencesPerPage === 0 ? "Off" : `${readerConfig.maxSentencesPerPage}`}
+      display={readerConfig.maxSentencesPerPage === 0 ? t("关闭", "Off") : `${readerConfig.maxSentencesPerPage}`}
       min={0}
       max={5}
       step={1}
@@ -303,30 +305,30 @@
     />
     {#if readerConfig.maxSentencesPerPage > 0}
       <SettingToggle
-        label="Split up Dialogue"
+        label={t("拆分对话", "Split up Dialogue")}
         {compact}
         bind:checked={readerConfig.splitDialogue}
         onchange={() => save(onReload)}
       />
     {/if}
     <SettingToggle
-      label="Center Text"
+      label={t("文字居中", "Center Text")}
       {compact}
       bind:checked={readerConfig.paragraphCenterText}
       onchange={() => save(onRestyle)}
     />
     <SettingToggle
-      label="Animation"
+      label={t("动画", "Animation")}
       {compact}
       bind:checked={readerConfig.textAnimation}
       onchange={saveReaderConfig}
     />
     {#if readerConfig.textAnimation}
       <SettingSlider
-        label="Text Speed"
+        label={t("文字显示速度", "Text Speed")}
         {compact}
         bind:value={readerConfig.textSpeed}
-        display={`${readerConfig.textSpeed}/s`}
+        display={`${readerConfig.textSpeed}${t(" 字/秒", "/s")}`}
         min={25}
         max={100}
         step={5}
@@ -334,13 +336,13 @@
       />
     {/if}
     <SettingToggle
-      label="Click to Advance"
+      label={t("点击继续", "Click to Advance")}
       {compact}
       bind:checked={readerConfig.clickToAdvance}
       onchange={saveReaderConfig}
     />
     <SettingToggle
-      label="Hide Bookmark"
+      label={t("隐藏书签", "Hide Bookmark")}
       {compact}
       bind:checked={readerConfig.paragraphHideBookmark}
       onchange={saveReaderConfig}
@@ -350,21 +352,21 @@
 
 {#snippet spread()}
   <SettingToggle
-    label="Two-Page Spread"
+    label={t("双页显示", "Two-Page Spread")}
     {compact}
     bind:checked={readerConfig.spreadLayout}
     onchange={saveReaderConfig}
   />
   {#if readerConfig.spreadLayout}
     <SettingToggle
-      label="Show Progress at Top"
+      label={t("顶部显示进度", "Show Progress at Top")}
       {compact}
       bind:checked={readerConfig.spreadTopProgress}
       onchange={saveReaderConfig}
     />
     {#if readerConfig.spreadTopProgress}
       <SettingToggle
-        label="Show Chapter Title"
+        label={t("显示章节标题", "Show Chapter Title")}
         {compact}
         bind:checked={readerConfig.spreadChapterTitle}
         onchange={saveReaderConfig}
@@ -374,9 +376,9 @@
 {/snippet}
 
 {#snippet continuous()}
-  <SettingRow label="Mode" {compact}>
+  <SettingRow label={t("翻页模式", "Mode")} {compact}>
     <div class="join">
-      {#each [["Paginated", false], ["Continuous", true]] as const as [label, value] (label)}
+      {#each [[t("分页", "Paginated"), false], [t("连续滚动", "Continuous"), true]] as const as [label, value] (label)}
         <button
           class="btn join-item btn-sm {readerConfig.continuousMode === value ? 'btn-active' : ''}"
           onclick={() => {
@@ -395,7 +397,7 @@
 
 {#snippet layoutSize()}
   <SettingStepper
-    label="Horizontal Padding"
+    label={t("水平边距", "Horizontal Padding")}
     {compact}
     bind:value={readerConfig.horizontalPadding}
     suffix="%"
@@ -404,7 +406,7 @@
     onchange={() => save(onRestyle)}
   />
   <SettingStepper
-    label="Vertical Padding"
+    label={t("垂直边距", "Vertical Padding")}
     {compact}
     bind:value={readerConfig.verticalPadding}
     suffix="%"
@@ -413,7 +415,7 @@
     onchange={() => save(onRestyle)}
   />
   <SettingSlider
-    label="Max Width"
+    label={t("最大宽度", "Max Width")}
     {compact}
     value={readerConfig.maxWidth || screenWidth}
     display={`${readerConfig.maxWidth || screenWidth}px`}
@@ -427,7 +429,7 @@
     onrelease={restyleReleased}
   />
   <SettingSlider
-    label="Max Height"
+    label={t("最大高度", "Max Height")}
     {compact}
     value={readerConfig.maxHeight || screenHeight}
     display={`${readerConfig.maxHeight || screenHeight}px`}
@@ -445,26 +447,26 @@
 {#snippet layoutToggles()}
   {#if !readerConfig.continuousMode}
     <SettingToggle
-      label="Avoid Page Break"
+      label={t("避免分页", "Avoid Page Break")}
       {compact}
       bind:checked={readerConfig.avoidPageBreak}
       onchange={() => save(onRestyle)}
     />
   {/if}
   <SettingToggle
-    label="Justify Text"
+    label={t("两端对齐", "Justify Text")}
     {compact}
     bind:checked={readerConfig.justifyText}
     onchange={() => save(onRestyle)}
   />
   <SettingToggle
-    label="Blur Images"
+    label={t("模糊图片", "Blur Images")}
     {compact}
     bind:checked={readerConfig.blurImages}
     onchange={() => save(onReload)}
   />
   <SettingToggle
-    label="Advanced"
+    label={t("高级设置", "Advanced")}
     {compact}
     bind:checked={readerConfig.layoutAdvanced}
     onchange={() => save(onRestyle)}
@@ -473,7 +475,7 @@
 
 {#snippet layoutAdvanced()}
   <SettingSlider
-    label="Line Height"
+    label={t("行高", "Line Height")}
     {compact}
     bind:value={readerConfig.lineHeight}
     display={readerConfig.lineHeight.toFixed(2)}
@@ -484,7 +486,7 @@
     onrelease={restyleReleased}
   />
   <SettingSlider
-    label="Character Spacing"
+    label={t("字间距", "Character Spacing")}
     {compact}
     bind:value={readerConfig.characterSpacing}
     display={`${readerConfig.characterSpacing}%`}
@@ -495,7 +497,7 @@
     onrelease={restyleReleased}
   />
   <SettingSlider
-    label="Paragraph Spacing"
+    label={t("段间距", "Paragraph Spacing")}
     {compact}
     bind:value={readerConfig.paragraphSpacing}
     display={`${readerConfig.paragraphSpacing.toFixed(1)}em`}
@@ -509,19 +511,19 @@
 
 {#snippet progress()}
   <SettingToggle
-    label="Show Progress"
+    label={t("显示阅读进度", "Show Progress")}
     {compact}
     bind:checked={readerConfig.showProgress}
     onchange={saveReaderConfig}
   />
   <SettingToggle
-    label="Show Chapter Progress"
+    label={t("显示章节进度", "Show Chapter Progress")}
     {compact}
     bind:checked={readerConfig.showChapterProgress}
     onchange={saveReaderConfig}
   />
   {#if readerConfig.showProgress || readerConfig.showChapterProgress || (readerConfig.spreadLayout && readerConfig.spreadTopProgress)}
-    <SettingRow label="Count" {compact}>
+    <SettingRow label={t("进度单位", "Count")} {compact}>
       <div class="join">
         {#each progressCounts as count (count)}
           <button
@@ -531,7 +533,7 @@
               saveReaderConfig();
             }}
           >
-            {count}
+            {uiLabel(count)}
           </button>
         {/each}
       </div>
@@ -539,7 +541,7 @@
   {/if}
   {#if readerConfig.showProgress || readerConfig.showChapterProgress}
     <SettingToggle
-      label="Show Percentage"
+      label={t("显示百分比", "Show Percentage")}
       {compact}
       bind:checked={readerConfig.showPercentage}
       onchange={saveReaderConfig}
@@ -549,7 +551,7 @@
 
 {#snippet fullscreen()}
   <SettingToggle
-    label="Open Reader in Fullscreen"
+    label={t("打开书籍时全屏", "Open Reader in Fullscreen")}
     {compact}
     bind:checked={readerConfig.openInFullscreen}
     onchange={saveReaderConfig}
@@ -558,19 +560,19 @@
 
 {#snippet display()}
   <SettingToggle
-    label="Show Statistics Toggle"
+    label={t("显示统计开关", "Show Statistics Toggle")}
     {compact}
     bind:checked={readerConfig.showStatisticsToggle}
     onchange={saveReaderConfig}
   />
   <SettingToggle
-    label="Show Reading Speed"
+    label={t("显示阅读速度", "Show Reading Speed")}
     {compact}
     bind:checked={readerConfig.showReadingSpeed}
     onchange={saveReaderConfig}
   />
   <SettingToggle
-    label="Show Reading Time"
+    label={t("显示阅读时长", "Show Reading Time")}
     {compact}
     bind:checked={readerConfig.showReadingTime}
     onchange={saveReaderConfig}
@@ -579,7 +581,7 @@
 
 {#snippet popupSliders()}
   <SettingSlider
-    label="Width"
+    label={t("宽度", "Width")}
     {compact}
     bind:value={readerConfig.popupWidth}
     min={100}
@@ -588,7 +590,7 @@
     onchange={() => save(onPopupResize)}
   />
   <SettingSlider
-    label="Height"
+    label={t("高度", "Height")}
     {compact}
     bind:value={readerConfig.popupHeight}
     min={100}
@@ -597,7 +599,7 @@
     onchange={() => save(onPopupResize)}
   />
   <SettingSlider
-    label="Scale"
+    label={t("缩放", "Scale")}
     {compact}
     bind:value={readerConfig.popupScale}
     display={readerConfig.popupScale.toFixed(2)}
@@ -610,13 +612,13 @@
 
 {#snippet popupToggles()}
   <SettingToggle
-    label="Show Action Bar"
+    label={t("显示操作栏", "Show Action Bar")}
     {compact}
     bind:checked={readerConfig.popupActionBar}
     onchange={saveReaderConfig}
   />
   <SettingToggle
-    label="Disable Transparency"
+    label={t("关闭透明效果", "Disable Transparency")}
     {compact}
     bind:checked={readerConfig.popupDisableTransparency}
     onchange={saveReaderConfig}
@@ -632,7 +634,7 @@
   <div class="join mt-1 w-full">
     {#each ["Layout", "Display", "Popup"] as const as name (name)}
       <button class="btn join-item btn-sm flex-1 {tab === name ? 'btn-active' : ''}" onclick={() => (tab = name)}>
-        {name}
+        {uiLabel(name)}
       </button>
     {/each}
   </div>
@@ -720,7 +722,7 @@
       </div>
     </form>
     <form method="dialog" class="modal-backdrop">
-      <button>close</button>
+      <button>{t("关闭", "close")}</button>
     </form>
   </dialog>
 </div>
