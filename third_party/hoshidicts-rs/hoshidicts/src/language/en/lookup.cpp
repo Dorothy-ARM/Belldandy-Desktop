@@ -537,7 +537,16 @@ std::vector<LookupResult> Lookup::lookup_english(const std::string& lookup_strin
 
   for (size_t i = std::min(scan_length, text_len); i > 0; i--) {
     std::string search_str(lookup_string.begin(), search_str_it);
-    char32_t next_char = search_str_it != lookup_string.end() ? utf8::peek_next(search_str_it, lookup_string.end()) : 0;
+    auto lookahead = search_str_it;
+    char32_t next_char = lookahead != lookup_string.end() ? utf8::next(lookahead, lookup_string.end()) : 0;
+    const char32_t following = lookahead != lookup_string.end() ? utf8::peek_next(lookahead, lookup_string.end()) : 0;
+    // The longer form (dogs', goin') has already had its turn. Also try the
+    // word before a closing quote, without splitting an internal apostrophe.
+    if (language::en::is_closing_quote(next_char, following)) {
+      next_char = 0;
+      if (search_str.starts_with("'")) search_str.erase(0, 1);
+      else if (search_str.starts_with("\xe2\x80\x98")) search_str.erase(0, 3);
+    }
     auto processor_results = language_.preprocess_for_lookup(search_str, next_char);
     for (auto& variant : processor_results) {
       auto deinflection_results = language_.deinflect(variant.text);

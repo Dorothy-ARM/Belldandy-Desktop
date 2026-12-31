@@ -86,6 +86,11 @@ class EnglishLanguageProcessor final : public LanguageProcessor {
 
 namespace language::en {
 
+bool is_closing_quote(char32_t next, char32_t following) {
+  return is_word_apostrophe(next) && !is_space_delimited_letter(following) &&
+         !(following >= U'0' && following <= U'9');
+}
+
 const LanguageProcessor& get() {
   static const EnglishLanguageProcessor processor;
   return processor;

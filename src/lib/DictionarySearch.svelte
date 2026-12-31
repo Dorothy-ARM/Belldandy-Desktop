@@ -5,7 +5,7 @@
   import PageHeader from "./PageHeader.svelte";
   import { dictConfig, frequencySortDictionary, saveDictConfig } from "./dictConfig.svelte";
   import { t } from "./i18n.svelte";
-  import { activeProfile, switchProfile } from "./profile.svelte";
+  import { type ProfileId, activeProfile, switchProfile } from "./profile.svelte";
   import { hotkeyConfig, keyboardHotkey, readerHotkeys } from "./hotkeyConfig.svelte";
   import { convertToKana, convertToKanaIME } from "./kana";
   import { readerConfig } from "./readerConfig.svelte";
@@ -34,6 +34,7 @@
 
   let query = $state("");
   let searchText = $state("");
+  let resultProfile = $state<ProfileId>("ja");
   let entries = $state<LookupEntry[]>([]);
   let styles = $state<Record<string, string>>({});
   let popups = $state<PopupInstance[]>([]);
@@ -80,6 +81,7 @@
   async function runLookup() {
     closePopups();
     clozeOffset = null;
+    const profile = activeProfile.id;
     const trimmed = query.trim();
     const seq = lookupSeq;
     if (!trimmed) {
@@ -88,8 +90,9 @@
     }
     const response = await lookup(trimmed);
     if (seq !== lookupSeq) return;
-    popupAnki = await invoke<PopupAnkiConfig>("anki_config");
+    popupAnki = await invoke<PopupAnkiConfig>("anki_config", { profile });
     if (seq !== lookupSeq) return;
+    resultProfile = profile;
     searchText = trimmed;
     entries = response.entries;
     styles = response.styles;
@@ -121,10 +124,12 @@
     rect: SelectionRect | null,
   ): Promise<number | null> {
     hider.cancel();
+    const profile = activeProfile.id;
+    if (profile !== resultProfile) return null;
     const seq = ++lookupSeq;
     const response = await lookup(text);
     if (seq !== lookupSeq || !response.entries.length) return null;
-    popupAnki = await invoke<PopupAnkiConfig>("anki_config");
+    popupAnki = await invoke<PopupAnkiConfig>("anki_config", { profile });
     if (seq !== lookupSeq) return null;
     const base = index < 0 ? paneEl?.getBoundingClientRect() : null;
     const parent = index < 0
@@ -151,29 +156,32 @@
     return [...response.entries[0].matched].length;
   }
 
-  function mineEntry(
+  function prepareMine(
     content: MineContent,
+    profile: ProfileId,
     sentence: string,
     offset: number | null,
-  ): Promise<boolean> {
-    return invoke<boolean>("anki_mine", {
+  ) {
+    const request = {
       content,
       context: {
+        profile,
         sentence,
         clozeOffset: offset,
         documentTitle: null,
         bookId: null,
       },
       slotIndex: Number(content.slotIndex) || 0,
-    });
+    };
+    return () => invoke<boolean>("anki_mine", request);
   }
 
-  function checkDuplicates(fields: Record<string, string>): Promise<boolean[]> {
-    return invoke<boolean[]>("anki_check_duplicates", { fields });
+  function checkDuplicates(fields: Record<string, string>, profile: ProfileId): Promise<boolean[]> {
+    return invoke<boolean[]>("anki_check_duplicates", { fields, profile });
   }
 
-  function showNotes(fields: Record<string, string>) {
-    invoke("anki_show_notes", { fields, slotIndex: Number(fields.slotIndex) || 0 });
+  function showNotes(fields: Record<string, string>, profile: ProfileId) {
+    invoke("anki_show_notes", { fields, profile, slotIndex: Number(fields.slotIndex) || 0 });
   }
 
   $effect(() => {
@@ -305,6 +313,7 @@
 
   <div class="min-h-0 flex-1" bind:this={paneEl}>
     <Popup
+      contentLanguage={resultProfile}
       bind:this={paneView}
       {entries}
       {styles}
@@ -329,7 +338,7 @@
       onPress={() => closePopups()}
       onClose={clearResults}
       onHover={() => hider.hover(-1)}
-      onMine={(content) => mineEntry(content, searchText, clozeOffset)}
+      onMine={(content, profile) => prepareMine(content, profile, searchText, clozeOffset)}
       onDuplicateCheck={checkDuplicates}
       onShowNotes={showNotes}
     />
@@ -338,6 +347,7 @@
 
 {#each popups as popup, i (popup.id)}
   <Popup
+      contentLanguage={resultProfile}
     bind:this={popupViews[i]}
     entries={popup.entries}
     styles={popup.styles}
@@ -361,7 +371,7 @@
     onPress={() => closePopups(i + 1)}
     onClose={() => closePopups(i)}
     onHover={(over) => hider.hover(over ? i : -1)}
-    onMine={(content) => mineEntry(content, popup.sentence, popup.clozeOffset)}
+    onMine={(content, profile) => prepareMine(content, profile, popup.sentence, popup.clozeOffset)}
     onDuplicateCheck={checkDuplicates}
     onShowNotes={showNotes}
   />

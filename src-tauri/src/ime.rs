@@ -29,10 +29,28 @@ mod win {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
-        PostMessageW, WM_INPUTLANGCHANGEREQUEST,
+        IsChild, PostMessageW, WM_INPUTLANGCHANGEREQUEST,
     };
 
-    static SAVED: Mutex<Option<isize>> = Mutex::new(None);
+    struct SavedLayout {
+        window: isize,
+        previous: isize,
+    }
+
+    static SAVED: Mutex<Option<SavedLayout>> = Mutex::new(None);
+
+    // WebView2 may host focus in a child belonging to a separate process.
+    unsafe fn target_focus(window: HWND) -> Option<HWND> {
+        unsafe {
+            let focus = foreground_focus();
+            let mut process = 0;
+            GetWindowThreadProcessId(window, &mut process);
+            (process == std::process::id()
+                && GetForegroundWindow() == window
+                && (focus == window || IsChild(window, focus) != 0))
+                .then_some(focus)
+        }
+    }
 
     fn is_japanese(hkl: HKL) -> bool {
         hkl as usize & 0xFFFF == 0x0411
@@ -56,7 +74,7 @@ mod win {
             if saved.is_some() || GetForegroundWindow() != window {
                 return;
             }
-            let focus = foreground_focus();
+            let Some(focus) = target_focus(window) else { return };
             let thread = GetWindowThreadProcessId(focus, null_mut());
             let previous = GetKeyboardLayout(thread);
             if !is_japanese(previous) {
@@ -67,7 +85,7 @@ mod win {
                     return;
                 };
                 PostMessageW(focus, WM_INPUTLANGCHANGEREQUEST, 0, japanese as isize);
-                *saved = Some(previous as isize);
+                *saved = Some(SavedLayout { window: window as isize, previous: previous as isize });
                 let switched = (0..20).any(|_| {
                     std::thread::sleep(Duration::from_millis(10));
                     is_japanese(GetKeyboardLayout(thread))
@@ -82,13 +100,19 @@ mod win {
                 input.Anonymous.ki.wVk = VK_IME_ON;
                 input.Anonymous.ki.dwFlags = flags;
             }
-            SendInput(2, inputs.as_ptr(), size_of::<INPUT>() as i32);
+            if target_focus(window) == Some(focus) {
+                SendInput(2, inputs.as_ptr(), size_of::<INPUT>() as i32);
+            }
         }
     }
 
     pub fn restore() {
-        if let Some(previous) = SAVED.lock().unwrap().take() {
-            unsafe { PostMessageW(foreground_focus(), WM_INPUTLANGCHANGEREQUEST, 0, previous) };
+        if let Some(saved) = SAVED.lock().unwrap().take() {
+            unsafe {
+                if let Some(focus) = target_focus(saved.window as HWND) {
+                    PostMessageW(focus, WM_INPUTLANGCHANGEREQUEST, 0, saved.previous);
+                }
+            }
         }
     }
 }

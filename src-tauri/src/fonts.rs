@@ -65,6 +65,20 @@ pub fn import_fonts(app: AppHandle, paths: Vec<String>) {
     }
 }
 
+fn valid_font_header(bytes: &[u8]) -> bool {
+    matches!(bytes.get(..4), Some(b"\x00\x01\x00\x00" | b"true" | b"OTTO" | b"wOFF" | b"wOF2"))
+}
+
+#[test]
+fn stroke_order_download_requires_a_font_signature() {
+    for signature in [b"\x00\x01\x00\x00", b"true", b"OTTO", b"wOFF", b"wOF2"] {
+        assert!(valid_font_header(signature));
+    }
+    assert!(!valid_font_header(b""));
+    assert!(!valid_font_header(b"<!DOCTYPE html>"));
+    assert!(!valid_font_header(b"<html>"));
+}
+
 #[tauri::command]
 pub async fn download_stroke_order_font(app: AppHandle) -> Result<(), String> {
     let bytes = reqwest::get(
@@ -77,6 +91,9 @@ pub async fn download_stroke_order_font(app: AppHandle) -> Result<(), String> {
     .bytes()
     .await
     .map_err(|error| error.to_string())?;
+    if !valid_font_header(&bytes) {
+        return Err("Invalid stroke order font".into());
+    }
     fs::write(fonts_dir(&app).join("KanjiStrokeOrders_v4.005.ttf"), bytes)
         .map_err(|error| error.to_string())
 }

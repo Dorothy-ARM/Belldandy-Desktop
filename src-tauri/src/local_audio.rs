@@ -87,23 +87,31 @@ fn lookup_in(conn: &Connection, url: &str) -> Option<Vec<u8>> {
         || "“”‘’…。，！？、：；「」『』（）【】—–".contains(c));
     let has_case = clean.chars().any(|c| c.is_lowercase() || c.is_uppercase());
     let latin = has_case && clean.chars().all(|c| !c.is_alphabetic() || matches!(c, 'A'..='Z'|'a'..='z'|'\u{00c0}'..='\u{024f}'|'\u{1e00}'..='\u{1eff}'));
-    let mut sources = if latin {vec![]} else {japanese_sources(conn,&term,&reading)?};
-    if sources.is_empty() && !clean.is_empty() && (has_case || term != clean) {
+    let profile = query_param(url, "profile");
+    let english = match profile.as_deref() {
+        Some("ja") => false,
+        Some("en") => true,
+        _ => latin,
+    };
+    let mut sources = if english { vec![] } else { japanese_sources(conn, &term, &reading)? };
+    if sources.is_empty() && !clean.is_empty() && (has_case || term != clean || profile.as_deref() == Some("en")) {
         let straight = clean.replace(['’','‘'], "'");
         let lower = straight.to_lowercase();
         let sql = format!(
             "SELECT source, display, file, expression, reading, 0 AS rank FROM entries
              WHERE (LOWER(expression) IN (LOWER(?1), LOWER(?2), LOWER(?3), ?4)) AND {AUDIO_FILE_FILTER}
-             ORDER BY CASE WHEN expression = ?1 THEN 0 WHEN expression = ?2 THEN 1 ELSE 2 END,
+             ORDER BY CASE WHEN ?5 = 'en' AND LOWER(source) IN
+                 ('nhk16','daijisen','shinmeikai8','jpod','jpod_alternate','taas','ozk5') THEN 1 ELSE 0 END,
+                CASE WHEN expression = ?1 THEN 0 WHEN expression = ?2 THEN 1 ELSE 2 END,
                 CASE LOWER(source)
                     WHEN 'en_us' THEN 0 WHEN 'en_uk' THEN 1
                     WHEN 'cambridge' THEN 2 WHEN 'oxford' THEN 3 WHEN 'ldoce' THEN 4
                     WHEN 'collins' THEN 5 WHEN 'mw' THEN 6 WHEN 'wiktionary' THEN 7
                     WHEN 'forvo' THEN 8 ELSE 999 END, source, display, file"
         );
-        sources = query_sources(conn,&sql,vec![&term,clean,&straight,&lower],latin)?;
+        sources = query_sources(conn,&sql,vec![&term,clean,&straight,&lower,profile.as_deref().unwrap_or("")],english || latin)?;
     }
-    if sources.is_empty() && latin && !reading.is_empty() && reading != term {
+    if sources.is_empty() && !matches!(profile.as_deref(), Some("ja" | "en")) && latin && !reading.is_empty() && reading != term {
         sources = japanese_sources(conn,&term,&reading)?;
     }
     serde_json::to_vec(&json!({"type":"audioSourceList","audioSources":sources})).ok()
@@ -271,6 +279,20 @@ mod tests {
     fn sources(conn:&Connection,url:&str)->Vec<Value>{
         let response:Value=serde_json::from_slice(&lookup_in(conn,url).unwrap()).unwrap();
         response["audioSources"].as_array().unwrap().clone()
+    }
+
+    #[test]
+    fn ai_prefers_the_requested_language() {
+        let conn = database();
+        conn.execute_batch("INSERT INTO entries VALUES
+            ('nhk16','1','ai.mp3','AI','えーあい'),
+            ('en_us',NULL,'ai.ogg','AI',NULL),
+            ('cambridge','UK','ai2.ogg','ai',NULL);").unwrap();
+        let url = "local-audio://?term=AI&reading=エーアイ";
+        assert_eq!(sources(&conn, &format!("{url}&profile=ja"))[0]["name"], "NHK16 1");
+        assert_eq!(sources(&conn, &format!("{url}&profile=en"))[0]["name"], "美音");
+        assert_eq!(sources(&conn, url)[0]["name"], "美音");
+        assert_eq!(sources(&conn, "local-audio://?term=CAN’T&profile=en")[0]["name"], "Forvo");
     }
 
     #[test]

@@ -12,6 +12,10 @@ use crate::sync::storage::write_atomic;
 struct Header {
     version: u32,
     duration: f64,
+    #[serde(default)]
+    audio_size: Option<u64>,
+    #[serde(default)]
+    audio_name: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -76,10 +80,13 @@ enum Record {
 #[derive(Default)]
 pub struct Transcript {
     pub duration: f64,
+    audio_size: Option<u64>,
+    pub audio_name: Option<String>,
     pub through: f64,
     parts: Vec<Part>,
     pub sounds: Option<Vec<Range<f64>>>,
     persisted: bool,
+    legacy_header: bool,
 }
 
 impl Transcript {
@@ -92,7 +99,10 @@ impl Transcript {
         }
         let mut transcript = Self {
             duration: header.duration,
+            audio_size: header.audio_size,
+            audio_name: header.audio_name.clone(),
             persisted: true,
+            legacy_header: header.audio_size.is_none() || header.audio_name.is_none(),
             ..Self::default()
         };
         for line in lines {
@@ -115,27 +125,53 @@ impl Transcript {
         Some(transcript)
     }
 
-    pub fn open(path: &Path, duration: f64) -> Result<Self, String> {
-        if let Some(saved) = Self::load(path).filter(|s| s.duration == duration) {
+    pub fn open(path: &Path, duration: f64, audio: &Path) -> Result<Self, String> {
+        let size = fs::metadata(audio).map_err(|e| e.to_string())?.len();
+        let name = audio.file_name().ok_or("Could not read audio")?.to_string_lossy().into_owned();
+        if let Some(mut saved) = Self::load(path)
+            && saved.duration == duration
+            && saved.matches_audio(&name, size)
+        {
+            // Upgrade legacy headers only when more progress is actually saved.
+            saved.audio_size = Some(size);
+            saved.audio_name = Some(name);
             return Ok(saved);
         }
         Ok(Self {
             duration,
-            persisted: false,
+            audio_size: Some(size),
+            audio_name: Some(name),
             ..Self::default()
         })
     }
 
+    pub fn matches_audio(&self, name: &str, size: u64) -> bool {
+        self.audio_size.is_none_or(|s| s == size)
+            && self.audio_name.as_deref().is_none_or(|n| n == name)
+    }
+
     fn ensure_persisted(&mut self, path: &Path) -> Result<(), String> {
-        if self.persisted {
+        if self.persisted && !self.legacy_header {
             return Ok(());
         }
-        let data = line(&Header {
+        let mut data = line(&Header {
             version: 1,
             duration: self.duration,
+            audio_size: self.audio_size,
+            audio_name: self.audio_name.clone(),
         })?;
+        if self.legacy_header {
+            let old = fs::read(path).map_err(|e| e.to_string())?;
+            let mut records = old.split(|&b| b == b'\n').filter(|line| !line.is_empty());
+            records.next();
+            for record in records {
+                data.push(b'\n');
+                data.extend_from_slice(record);
+            }
+        }
         write_atomic(path, &data).map_err(|e| e.to_string())?;
         self.persisted = true;
+        self.legacy_header = false;
         Ok(())
     }
 
@@ -211,6 +247,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn v1_resumes_and_upgrades_without_reusing_a_different_track() {
+        let root = crate::profiles::TestRoot::new();
+        fs::create_dir_all(&root.0).unwrap();
+        let path = root.0.join("transcript.json");
+        let audio = root.0.join("one.mp3");
+        let other = root.0.join("two.mp3");
+        fs::write(&audio, b"abc").unwrap();
+        fs::write(&other, b"xyz").unwrap();
+        let legacy = br#"{"version":1,"duration":90}
+{"from":0,"to":10,"text":"a","times":[0,100],"recheck":false}"#;
+        fs::write(&path, legacy).unwrap();
+        let mut old = Transcript::open(&path, 90.0, &audio).unwrap();
+        assert_eq!(old.through, 10.0);
+        assert_eq!(fs::read(&path).unwrap(), legacy);
+        old.append(&path, Part::new(10.0, 20.0, &[], false)).unwrap();
+        assert_eq!(Transcript::open(&path, 90.0, &audio).unwrap().through, 20.0);
+        assert_eq!(Transcript::open(&path, 90.0, &other).unwrap().through, 0.0);
+        fs::write(&audio, b"abcd").unwrap();
+        assert_eq!(Transcript::open(&path, 90.0, &audio).unwrap().through, 0.0);
+        assert_eq!(Transcript::load(&path).unwrap().main_tokens()[0].text, "a");
+    }
+
+    #[test]
     fn open_defers_disk_write_until_first_append() {
         let dir = std::env::temp_dir().join(format!(
             "belldandy-transcript-test-{}",
@@ -219,7 +278,9 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("sasayaki_transcript.json");
 
-        let mut fresh = Transcript::open(&path, 120.0).unwrap();
+        let audio = dir.join("audio.m4b");
+        fs::write(&audio, b"audio").unwrap();
+        let mut fresh = Transcript::open(&path, 120.0, &audio).unwrap();
         assert!(!path.exists(), "open must not create an empty file before writing");
         fresh
             .append(
@@ -239,7 +300,7 @@ mod tests {
         assert!(path.exists());
 
         // Switching to a different audio duration must not wipe the old file if transcription never writes.
-        let different = Transcript::open(&path, 240.0).unwrap();
+        let different = Transcript::open(&path, 240.0, &audio).unwrap();
         assert_eq!(different.through, 0.0);
         let preserved = Transcript::load(&path).unwrap();
         assert_eq!(preserved.duration, 120.0);

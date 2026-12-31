@@ -6,6 +6,24 @@ use crate::sasayaki::{
     Chapter, RE_CHARACTER, SasayakiMatch, SasayakiMatchData, SasayakiToken, Source, find_text,
 };
 
+// The flattened source no longer contains punctuation, so inspect the original
+// byte boundary while building its sentence flags.
+pub(crate) fn english_period(text: &str, dot: usize) -> bool {
+    let before = &text[..dot];
+    let after = &text[dot + 1..];
+    if !before.ends_with(|c: char| c.is_ascii_alphanumeric())
+        || after.starts_with(|c: char| c.is_ascii_alphanumeric())
+    {
+        return false;
+    }
+    let word = before.rsplit(|c: char| !c.is_ascii_alphabetic() && c != '.').next().unwrap_or("");
+    !matches!(word.to_ascii_lowercase().as_str(),
+        "mr" | "mrs" | "ms" | "dr" | "prof" | "sr" | "jr" | "st" | "vs" |
+        "e.g" | "i.e" | "u.s" | "u.k" | "a.m" | "p.m")
+        && !(word.len() == 1 && word.as_bytes()[0].is_ascii_uppercase()
+            && after.trim_start().starts_with(|c: char| c.is_ascii_uppercase()))
+}
+
 const PROBE_LENGTH: usize = 12;
 const PROBE_STRIDE: usize = 100;
 const MAX_BLOCK: usize = 2000;
@@ -366,6 +384,7 @@ fn cut(source: &Source, times: &[Option<Timing>], sounds: &[Range<f64>]) -> Sasa
     SasayakiMatchData {
         matches,
         unmatched,
+        partial: false,
         images: source.images.clone(),
     }
 }

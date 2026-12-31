@@ -17,7 +17,7 @@ use crate::hachidori::Hachidori;
 use crate::library;
 use crate::local_audio;
 use crate::sasayaki;
-use crate::profiles::{self, Profile, Profiles, active};
+use crate::profiles::{self, Profile, Profiles};
 
 static LOCAL_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
@@ -122,8 +122,8 @@ pub struct AudioSource {
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AnkiConfig {
-    #[serde(skip)]
-    profile: Profile,
+    #[serde(default)]
+    pub profile: Profile,
     pub disabled: bool,
     pub url: Option<String>,
     pub api_key: Option<String>,
@@ -198,8 +198,12 @@ fn read_settings(root: &Path, profile: Profile) -> AnkiConfig {
 }
 
 pub fn load_config(app: &AppHandle) -> AnkiConfig {
+    config_for(app, None)
+}
+
+fn config_for(app: &AppHandle, profile: Option<Profile>) -> AnkiConfig {
     let store = app.state::<Profiles>();
-    read_settings(&store.root, store.current())
+    read_settings(&store.root, profile.unwrap_or_else(|| store.current()))
 }
 
 fn write_settings(root: &Path, config: &AnkiConfig) -> Result<(),String> {
@@ -300,6 +304,7 @@ async fn anki_request_timeout(
         .timeout(std::time::Duration::from_secs(timeout_secs))
         .send()
         .await
+        .and_then(reqwest::Response::error_for_status)
         .map_err(|e| e.to_string())?;
     let text = resp.text().await.map_err(|e| e.to_string())?;
     let json: Value = serde_json::from_str(&text).map_err(|e| format!("{e}: {text}"))?;
@@ -357,6 +362,8 @@ struct MiningPitch {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MiningContext {
+    #[serde(default)]
+    pub profile: Option<Profile>,
     #[serde(default)]
     pitches: Option<Vec<MiningPitch>>,
     #[serde(default)]
@@ -687,8 +694,8 @@ pub struct PopupAnkiConfig {
 }
 
 #[tauri::command(async)]
-pub fn anki_config(app: AppHandle) -> PopupAnkiConfig {
-    let config = load_config(&app);
+pub fn anki_config(app: AppHandle, profile: Option<Profile>) -> PopupAnkiConfig {
+    let config = config_for(&app, profile);
     let formats = config.formats(&app);
     PopupAnkiConfig {
         use_anki_connect: true,
@@ -734,13 +741,31 @@ pub async fn fetch_audio_source_list(app: &AppHandle, uri: &str) -> Result<Vec<u
         .send()
         .await
         .map_err(|e| e.to_string())?;
+    checked_audio_response(resp).await
+}
+
+async fn checked_audio_response(resp: reqwest::Response) -> Result<Vec<u8>, String> {
+    let resp = resp.error_for_status().map_err(|e| e.to_string())?;
+    let html = resp.headers().get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|mime| mime.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("text/html"));
+    if html {
+        return Err("Invalid audio response".into());
+    }
     let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    let body = bytes.trim_ascii_start();
+    let body = body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(body).trim_ascii_start();
+    if body.is_empty() || body.get(..5).is_some_and(|prefix|
+        prefix.eq_ignore_ascii_case(b"<html") || prefix.eq_ignore_ascii_case(b"<!doc"))
+    {
+        return Err("Invalid audio response".into());
+    }
     Ok(bytes.to_vec())
 }
 
 #[tauri::command(async)]
-pub fn anki_get_settings(app: AppHandle) -> AnkiConfig {
-    load_config(&app)
+pub fn anki_get_settings(app: AppHandle, profile: Option<Profile>) -> AnkiConfig {
+    config_for(&app, profile)
 }
 
 #[tauri::command]
@@ -749,8 +774,7 @@ pub fn anki_reachable(state: State<AnkiState>) -> bool {
 }
 
 #[tauri::command]
-pub fn anki_save_settings(app: AppHandle, mut config: AnkiConfig) -> Result<(),String> {
-    config.profile = active(&app);
+pub fn anki_save_settings(app: AppHandle, config: AnkiConfig) -> Result<(),String> {
     save_config(&app, &config)
 }
 
@@ -767,9 +791,9 @@ pub async fn anki_ping(app: AppHandle) -> bool {
     reachable
 }
 
-fn field_template(note_type: &str) -> Option<Vec<(&'static str, &'static str)>> {
+fn field_template(profile: Profile, note_type: &str) -> Option<Vec<(&'static str, &'static str)>> {
     match note_type {
-        "Lapis-EN" => Some(vec![
+        name if profile == Profile::En && (name == "Lapis" || name.starts_with("Lapis-EN")) => Some(vec![
             ("Expression", "{expression}"),
             ("ExpressionFurigana", ""),
             ("ExpressionReading", "{ipa}"),
@@ -825,11 +849,11 @@ fn field_template(note_type: &str) -> Option<Vec<(&'static str, &'static str)>> 
     }
 }
 
-fn autofill_field_mappings(format: &mut AnkiCardFormat, note_types: &[NoteType]) {
+fn autofill_field_mappings(profile: Profile, format: &mut AnkiCardFormat, note_types: &[NoteType]) {
     let Some(note_type_name) = format.selected_note_type.as_deref() else {
         return;
     };
-    let Some(template) = field_template(note_type_name) else {
+    let Some(template) = field_template(profile, note_type_name) else {
         return;
     };
     let Some(note_type) = note_types.iter().find(|n| n.name == note_type_name) else {
@@ -895,20 +919,20 @@ fn update_card_formats(config: &mut AnkiConfig, hachidori: bool) {
             format.selected_note_type = default_note_type.clone();
             format.field_mappings.clear();
         }
-        autofill_field_mappings(format, &config.available_note_types);
+        autofill_field_mappings(config.profile, format, &config.available_note_types);
     }
 }
 
 #[tauri::command]
-pub fn anki_autofill_fields(app: AppHandle, format_id: String) -> Result<AnkiConfig,String> {
-    let mut config = load_config(&app);
+pub fn anki_autofill_fields(app: AppHandle, format_id: String, profile: Option<Profile>) -> Result<AnkiConfig,String> {
+    let mut config = config_for(&app, profile);
     let formats = if config.profile == Profile::Ja && app.state::<Hachidori>().use_hachidori() {
         &mut config.hachidori_card_formats
     } else {
         &mut config.card_formats
     };
     if let Some(format) = formats.iter_mut().find(|f| f.id == format_id) {
-        autofill_field_mappings(format, &config.available_note_types);
+        autofill_field_mappings(config.profile, format, &config.available_note_types);
         save_config(&app, &config)?;
     }
     Ok(config)
@@ -938,8 +962,8 @@ async fn fetch_decks_and_note_types(
 }
 
 #[tauri::command]
-pub async fn anki_fetch(app: AppHandle, state: State<'_, AnkiState>) -> Result<AnkiConfig, String> {
-    let initial = load_config(&app);
+pub async fn anki_fetch(app: AppHandle, state: State<'_, AnkiState>, profile: Option<Profile>) -> Result<AnkiConfig, String> {
+    let initial = config_for(&app, profile);
     match fetch_decks_and_note_types(&initial).await {
         Ok((decks, note_types)) => {
             let mut config = load_config(&app);
@@ -965,8 +989,9 @@ pub async fn anki_fetch(app: AppHandle, state: State<'_, AnkiState>) -> Result<A
 pub async fn anki_check_duplicates(
     app: AppHandle,
     fields: HashMap<String, String>,
+    profile: Option<Profile>,
 ) -> Result<Vec<bool>, String> {
-    let config = load_config(&app);
+    let config = config_for(&app, profile);
     let formats = config.formats(&app);
     let mut results = vec![false; formats.len()];
 
@@ -980,12 +1005,7 @@ pub async fn anki_check_duplicates(
         ) else {
             continue;
         };
-        let word = format
-            .field_mappings
-            .get(&first)
-            .and_then(|handlebar| fields.get(handlebar))
-            .cloned()
-            .unwrap_or_default();
+        let word = duplicate_word(format.field_mappings.get(&first), &fields);
         if word.is_empty() {
             continue;
         }
@@ -1035,16 +1055,16 @@ pub async fn anki_mine(
     content: HashMap<String, String>,
     context: MiningContext,
     slot_index: usize,
-) -> bool {
-    let config = load_config(&app);
+) -> Result<bool, String> {
+    let config = config_for(&app, context.profile);
     let Some(format) = config.formats(&app).get(slot_index) else {
-        return false;
+        return Ok(false);
     };
     let (Some(deck), Some(model)) = (
         format.selected_deck.clone(),
         format.selected_note_type.clone(),
     ) else {
-        return false;
+        return Ok(false);
     };
     let sasayaki_cue = context
         .sasayaki_cue_text
@@ -1096,8 +1116,13 @@ pub async fn anki_mine(
         fields.insert(field.clone(), value);
     }
 
+    let existing = if config.duplicate_behavior == DuplicateBehavior::Overwrite {
+        find_existing_note(&config, format, &deck, &model, &fields).await?
+    } else {
+        None
+    };
     let mut options = duplicate_options(&config, &deck);
-    options["allowDuplicate"] = json!(config.duplicate_behavior != DuplicateBehavior::Prevent);
+    options["allowDuplicate"] = json!(existing.is_some() || config.duplicate_behavior == DuplicateBehavior::Add);
 
     let mut note = json!({
         "deckName": deck,
@@ -1119,7 +1144,7 @@ pub async fn anki_mine(
                 .send()
                 .await
             {
-                Ok(resp) => resp.bytes().await.ok().map(|b| b.to_vec()),
+                Ok(resp) => checked_audio_response(resp).await.ok(),
                 Err(_) => None,
             }
         } else {
@@ -1245,12 +1270,6 @@ pub async fn anki_mine(
         }
     }
 
-    let existing = match config.duplicate_behavior {
-        DuplicateBehavior::Overwrite => {
-            find_existing_note(&config, format, &deck, &model, &fields).await
-        }
-        _ => None,
-    };
     if existing.is_some() {
         let media_fields: HashSet<&str> = ["audio", "picture"]
             .iter()
@@ -1300,12 +1319,14 @@ pub async fn anki_mine(
     if ok && config.force_sync {
         let _ = anki_request(&config, "sync", Value::Null).await;
     }
-    ok
+    Ok(ok)
 }
 
 #[tauri::command]
-pub async fn anki_show_notes(app: AppHandle, fields: HashMap<String, String>, slot_index: usize) {
-    let config = load_config(&app);
+pub async fn anki_show_notes(
+    app: AppHandle, fields: HashMap<String, String>, slot_index: usize, profile: Option<Profile>,
+) {
+    let config = config_for(&app, profile);
     let Some(format) = config.formats(&app).get(slot_index) else {
         return;
     };
@@ -1316,17 +1337,23 @@ pub async fn anki_show_notes(app: AppHandle, fields: HashMap<String, String>, sl
     ) else {
         return;
     };
-    let word = format
-        .field_mappings
-        .get(&first)
-        .and_then(|handlebar| fields.get(handlebar))
-        .cloned()
-        .unwrap_or_default();
+    let word = duplicate_word(format.field_mappings.get(&first), &fields);
     if word.is_empty() {
         return;
     }
     let query = duplicate_query(&config, &deck, &model, &first, &word);
     let _ = anki_request(&config, "guiBrowse", json!({ "query": query })).await;
+}
+
+fn duplicate_word(mapping: Option<&String>, fields: &HashMap<String, String>) -> String {
+    let Some(mapping) = mapping else { return String::new() };
+    let mut complete = true;
+    let value = RE_HANDLEBAR.replace_all(mapping, |caps: &Captures| {
+        let field = fields.get(&caps[0]);
+        complete &= field.is_some();
+        field.map(String::as_str).unwrap_or_default()
+    });
+    if complete { value.into_owned() } else { String::new() }
 }
 
 fn duplicate_query(
@@ -1358,17 +1385,38 @@ async fn find_existing_note(
     deck: &str,
     model: &str,
     fields: &HashMap<String, String>,
-) -> Option<u64> {
-    let first = first_field(config, format)?;
-    let word = fields.get(first).filter(|word| !word.is_empty())?;
+) -> Result<Option<u64>, String> {
+    let first = first_field(config, format).ok_or(UNSAFE_OVERWRITE)?;
+    let word = fields.get(first).filter(|word| !word.trim().is_empty()).ok_or(UNSAFE_OVERWRITE)?;
     let query = duplicate_query(config, deck, model, first, word);
-    anki_request(config, "findNotes", json!({ "query": query }))
-        .await
-        .ok()?
-        .as_array()?
-        .iter()
-        .filter_map(Value::as_u64)
-        .max()
+    let ids: Vec<u64> = parse_result(anki_request(config, "findNotes", json!({ "query": query })).await?)?;
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let notes = anki_request(config, "notesInfo", json!({ "notes": ids })).await?;
+    unique_candidate(&ids, &notes, model, first, word).map(Some)
+}
+
+const UNSAFE_OVERWRITE: &str = "Could not identify a unique note of the requested type";
+
+fn unique_candidate(
+    ids: &[u64], notes: &Value, model: &str, first: &str, word: &str,
+) -> Result<u64, String> {
+    let mut pending: HashSet<_> = ids.iter().copied().collect();
+    let mut candidate = None;
+    for note in notes.as_array().ok_or(UNSAFE_OVERWRITE)? {
+        let id = note["noteId"].as_u64().ok_or(UNSAFE_OVERWRITE)?;
+        if !pending.remove(&id) {
+            return Err(UNSAFE_OVERWRITE.into());
+        }
+        if note["modelName"].as_str().ok_or(UNSAFE_OVERWRITE)? == model
+            && note["fields"][first]["value"].as_str().ok_or(UNSAFE_OVERWRITE)? == word
+            && candidate.replace(id).is_some()
+        {
+            return Err(UNSAFE_OVERWRITE.into());
+        }
+    }
+    candidate.filter(|_| pending.is_empty()).ok_or_else(|| UNSAFE_OVERWRITE.into())
 }
 
 fn sha1_hex(bytes: &[u8]) -> String {
@@ -1386,6 +1434,63 @@ fn base64(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use crate::profiles::TestRoot;
+
+    #[test]
+    fn profile_survives_ipc_and_old_payloads_default_safely() {
+        let mut config: AnkiConfig = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(config.profile, Profile::Ja);
+        config.profile = Profile::En;
+        let json = serde_json::to_value(&config).unwrap();
+        assert_eq!(json["profile"], "en");
+        let ctx: MiningContext = serde_json::from_value(json).unwrap();
+        assert_eq!(ctx.profile, Some(Profile::En));
+        assert_eq!(serde_json::from_value::<MiningContext>(json!({})).unwrap().profile, None);
+    }
+
+    #[test]
+    fn overwrite_requires_exactly_one_verified_model_and_field() {
+        let note = |id, model, word| json!({
+            "noteId":id, "modelName":model, "fields":{"Expression":{"value":word}}
+        });
+        let ja = note(1, "Lapis", "AI");
+        let en = note(2, "Lapis-EN", "AI");
+        let pick = |notes: Value| unique_candidate(&[1,2], &notes, "Lapis-EN", "Expression", "AI");
+        assert_eq!(pick(json!([en, ja])), Ok(2));
+        assert!(pick(json!([ja, note(2,"Lapis","AI")])).is_err());
+        assert!(pick(json!([ja, note(2,"Lapis-EN","AIs")])).is_err());
+        assert!(pick(json!([note(1,"Lapis-EN","AI"), en])).is_err());
+        assert!(pick(json!([en])).is_err());
+        assert!(pick(json!([en, en])).is_err());
+        assert!(pick(json!([en, {}])).is_err());
+    }
+
+    #[test]
+    fn compound_duplicate_mapping_matches_mining() {
+        let fields = HashMap::from([
+            ("{expression}".into(), "cat".into()), ("{reading}".into(), "kat".into()),
+            ("{ipa}".into(), "/kæt/".into()),
+        ]);
+        let expand = |s: &str| duplicate_word(Some(&s.to_owned()), &fields);
+        assert_eq!(expand("{expression} ({reading})"), "cat (kat)");
+        assert_eq!(expand("{ipa}"), "/kæt/");
+        assert_eq!(expand("{expression} {unknown}"), "");
+    }
+
+    #[tokio::test]
+    async fn audio_rejects_http_errors_empty_bodies_and_html() {
+        let response = |code, mime: &str, body: &'static str| tauri::http::Response::builder()
+            .status(code).header("Content-Type", mime).body(body).unwrap().into();
+        for resp in [
+            response(404, "audio/mpeg", "missing"), response(200, "audio/mpeg", ""),
+            response(200, "Text/Html; charset=utf-8", "error"),
+            response(200, "audio/mpeg", "  <HTML>"),
+            response(200, "audio/mpeg", "\u{feff} <!DOCTYPE html>"),
+        ] {
+            assert!(checked_audio_response(resp).await.is_err());
+        }
+        assert_eq!(checked_audio_response(response(200, "audio/mpeg", "ID3")).await.unwrap(), b"ID3");
+        assert!(checked_audio_response(response(200, "application/json", "{}")).await.is_ok());
+    }
 
     #[test]
     fn connection_and_audio_are_shared_but_cards_are_not() {
@@ -1432,8 +1537,13 @@ mod tests {
 
     #[test]
     fn lapis_en_is_separate_from_japanese_templates(){
-        let fields:HashMap<_,_>=field_template("Lapis-EN").unwrap().into_iter().collect();
+        let fields:HashMap<_,_>=field_template(Profile::En, "Lapis-EN").unwrap().into_iter().collect();
         assert_eq!(fields.len(),14);
+        for name in ["Lapis", "Lapis-EN custom"] {
+            assert_eq!(field_template(Profile::En, name), field_template(Profile::En, "Lapis-EN"));
+        }
+        assert!(field_template(Profile::Ja, "Lapis-EN").is_none());
+        assert!(field_template(Profile::Ja, "Senren").is_some());
         assert_eq!(fields["ExpressionFurigana"],"");
         assert_eq!(fields["ExpressionReading"],"{ipa}");
         assert_eq!(fields["ShortSentence"],"{short-sentence}");
@@ -1442,7 +1552,7 @@ mod tests {
         assert_eq!(fields["Picture"],"{book-cover}");
         assert!(!fields.contains_key("PitchPosition"));
         for name in ["Lapis","Kiku"] {
-            let ja:HashMap<_,_>=field_template(name).unwrap().into_iter().collect();
+            let ja:HashMap<_,_>=field_template(Profile::Ja, name).unwrap().into_iter().collect();
             assert_eq!(ja["ExpressionReading"],"{reading}");
             assert_eq!(ja["ExpressionFurigana"],"{furigana-plain}");
             assert_eq!(ja["PitchPosition"],"{pitch-accent-positions}");

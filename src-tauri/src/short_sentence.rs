@@ -9,6 +9,41 @@ static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(
 static BOUNDARY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[,;:—–]|--").unwrap());
 static QUOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""[^"]+"|“[^”]+”"#).unwrap());
 
+static CONDITIONAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+    r"(?ix)^[^\p{L}\p{N}]*(?:(?:and|but|or)\s+)?(?:
+        (?:(?:only|just|not|even|still|also|except|[a-z]+ly)\s+)?(?:if|unless|provided|providing|whether)
+        |except\s+when|(?:as|so)\s+long|in\s+case|on\s+condition|suppos(?:e|ing)
+    )\b"
+).unwrap());
+
+// Record byte spans through the closing conjunction. Test the cut *before*
+// stripping a coordinator, so ", but she..." cannot hide a broken pair.
+fn paired_spans(scope: &str) -> Vec<std::ops::Range<usize>> {
+    let mut spans = Vec::new();
+    let mut open = std::collections::HashMap::new();
+    let mut previous = String::new();
+    for token in WORD.find_iter(scope) {
+        let word = token.as_str().to_ascii_lowercase();
+        if let Some(start) = open.remove(word.as_str()) {
+            spans.push(start..token.end());
+        }
+        let close = match word.as_str() {
+            "only" if previous == "not" => "but",
+            "sooner" if previous == "no" => "than",
+            "either" | "whether" => "or",
+            "neither" => "nor",
+            "both" => "and",
+            "so" | "such" => "that",
+            _ => "",
+        };
+        if !close.is_empty() {
+            open.entry(close).or_insert(token.start());
+        }
+        previous = word;
+    }
+    spans
+}
+
 fn predicate(words: &[String]) -> bool {
     words.windows(2).any(|pair| {
         let prev = pair[0].as_str();
@@ -81,11 +116,10 @@ fn short_clause(sentence: &str, matched: &str, offset: Option<i64>) -> Option<St
         if sentence[left..right].trim_start().starts_with(char::is_lowercase) {return None;}
     }
     let scope = &sentence[left..right];
-    let lower = scope.trim_start().to_ascii_lowercase();
-    if ["if ","unless ","only if ","even if ","provided ","as long as ","in case ","whether "].iter().any(|p|lower.starts_with(p)) {
+    if CONDITIONAL.is_match(scope) {
         return None;
     }
-
+    let pairs = paired_spans(scope);
     let mut starts = vec![left];
     let mut ends = vec![right];
     let mut depth = 0usize;
@@ -97,6 +131,7 @@ fn short_clause(sentence: &str, matched: &str, offset: Option<i64>) -> Option<St
         }
         last=b;
         if depth>0 || quotes.iter().any(|q|q.start()>=left && q.start()<a && a<q.end()) {continue;}
+        if pairs.iter().any(|pair| pair.contains(&boundary.start())) { continue; }
         let before = &sentence[left..a];
         let after = &sentence[b..right];
         if (before.ends_with(|c:char|c.is_ascii_digit()) && after.starts_with(|c:char|c.is_ascii_digit()))
@@ -105,13 +140,14 @@ fn short_clause(sentence: &str, matched: &str, offset: Option<i64>) -> Option<St
         let word = next.as_str().to_ascii_lowercase();
         let coord = matches!(word.as_str(),"and"|"but"|"yet"|"so"|"or");
         if b<=start {
-            if coord && (before.contains("not only") || before.contains("either ")) {continue;}
             let pos = if coord {b+next.end()} else {b};
             if pos<=start { starts.push(pos); }
         } else if a>=end {
             if boundary.as_str()=="," && !(coord || word.ends_with("ing")
                 || matches!(word.as_str(),"which"|"who"|"whose"|"where"|"while"|"although"|"when"|"as"|"before"|"after")) {continue;}
-            ends.push(a);
+            if !CONDITIONAL.is_match(after) {
+                ends.push(a);
+            }
         }
     }
     // Prefer the closest valid boundaries, never invent words or truncate a word window.
@@ -153,6 +189,32 @@ mod tests {
             assert_eq!(extract(LONG,term,offset),"");
         }
         assert_eq!(extract(&LONG.replace("Although","If"),"refused",None),"");
+    }
+
+    #[test]
+    fn never_sever_a_correlative_pair() {
+        for (open, close) in [
+            ("not only", "but"), ("either", "or"), ("neither", "nor"),
+            ("both", "and"), ("so", "that"), ("such", "that"),
+        ] {
+            let sentence = format!("She had {open} carefully reviewed the long report from the committee — {close} they decided to publish the final results before the meeting.");
+            for target in ["reviewed", "decided"] {
+                assert_eq!(extract(&sentence, target, None), "", "{sentence}");
+            }
+        }
+        let s = "She had already carefully checked both doors and windows — they decided to publish the final results before the meeting.";
+        assert!(!extract(s, "decided", None).is_empty());
+    }
+
+    #[test]
+    fn all_right_cuts_keep_trailing_conditions() {
+        for tail in ["only if", "unless", "even if", "as long as", "provided that",
+                     "precisely if", "on condition that", "in case", "but only if"] {
+            for separator in [" — ", "; ", ": ", ", "] {
+                let sentence = format!("She agreed to continue her search for the missing child{separator}{tail} the rescue team could guarantee the safety of every volunteer.");
+                assert_eq!(extract(&sentence, "agreed", None), "", "{sentence}");
+            }
+        }
     }
 
     #[test]

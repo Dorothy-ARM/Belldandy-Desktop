@@ -16,12 +16,13 @@
   import type { PopupPlacement } from "./popupLayout";
   import { schemeUrl } from "./scheme";
   import { t, uiConfig } from "./i18n.svelte";
-  import { activeProfile } from "./profile.svelte";
+  import type { ProfileId } from "./profile.svelte";
   import { chromeTheme } from "./theme.svelte";
   import { ankiQueue } from "./ankiQueue";
 
   let {
     entries,
+    contentLanguage,
     styles,
     fonts,
     anki,
@@ -52,6 +53,7 @@
     onShowNotes,
   }: {
     entries: LookupEntry[];
+    contentLanguage: ProfileId;
     styles: Record<string, string>;
     fonts: FontInfo[];
     anki: PopupAnkiConfig | null;
@@ -87,9 +89,9 @@
       clozeOffset: number | null,
       rect: SelectionRect | null,
     ) => Promise<number | null>;
-    onMine: (content: MineContent) => Promise<boolean>;
-    onDuplicateCheck: (fields: Record<string, string>) => Promise<boolean[]>;
-    onShowNotes: (fields: Record<string, string>) => void;
+    onMine: (content: MineContent, profile: ProfileId) => () => Promise<boolean>;
+    onDuplicateCheck: (fields: Record<string, string>, profile: ProfileId) => Promise<boolean[]>;
+    onShowNotes: (fields: Record<string, string>, profile: ProfileId) => void;
   } = $props();
 
   let iframeEl: HTMLIFrameElement;
@@ -112,7 +114,7 @@
       scanModifier,
       scanDelay,
       clickLookup,
-      contentLanguage: activeProfile.id,
+      contentLanguage,
       locale: uiConfig.locale,
       labels: {
         back: t("后退", "Back"),
@@ -210,8 +212,11 @@
         break;
       }
       case "mine": {
-        const mine = onMine;
-        ankiQueue.enqueue(ankiOwner, () => mine(m.content), true).then(
+        // Freeze the entry's language and sentence before waiting behind other cards.
+        const profile = m.content.profile ?? contentLanguage;
+        if (profile !== "ja" && profile !== "en") return;
+        const mine = onMine(m.content, profile);
+        ankiQueue.enqueue(ankiOwner, mine, true).then(
           (result) => send({ hoshi: "mine-result", id: m.id, result }),
           (error) => send({ hoshi: "mine-result", id: m.id, error: String(error) }),
         );
@@ -220,14 +225,16 @@
       case "dupecheck-reset":
         ankiQueue.cancelChecks(ankiOwner);
         break;
-      case "dupecheck":
-        ankiQueue.enqueue(ankiOwner, () => onDuplicateCheck(m.fields)).then(
+      case "dupecheck": {
+        const profile = contentLanguage;
+        ankiQueue.enqueue(ankiOwner, () => onDuplicateCheck(m.fields, profile)).then(
           (result) => send({ hoshi: "dupecheck-result", id: m.id, result }),
           (error) => send({ hoshi: "dupecheck-result", id: m.id, error: String(error) }),
         );
         break;
+      }
       case "show-notes":
-        onShowNotes(m.fields);
+        onShowNotes(m.fields, contentLanguage);
         break;
       case "open-link":
         invoke("open_external", { url: m.url });

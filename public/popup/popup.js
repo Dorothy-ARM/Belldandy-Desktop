@@ -903,6 +903,8 @@ function getFrequencyHarmonicRank(frequencies) {
 
 async function mineEntry(expression, reading, frequencies, pitches, rules, matched, entryIndex, popupSelectionText, slotIndex) {
     const idx = entryIndex || 0;
+    const profile = window.hoshiContentLanguage || 'ja';
+    const cache = audioUrls;
     const furigana = constructFurigana(expression, reading);
     const furiganaPlain = constructFuriganaPlain(expression, reading);
     currentDictionaryMedia = new Map();
@@ -916,17 +918,18 @@ async function mineEntry(expression, reading, frequencies, pitches, rules, match
     const pitchCategories = constructPitchCategories(pitches, reading, rules);
     const pitchAccentGraphs = constructPitchAccentGraphsHtml(pitches, reading);
     
-    if (!audioUrls[idx] && window.audioSources?.length && window.needsAudio) {
-        audioUrls[idx] = await fetchAudioUrl(expression, reading || expression);
-    }
-    
-    const audio = audioUrls[idx] || '';
+    const selectedDictionary = selectedDictionaries[idx]?.name || '';
     const selectedSense = window.belldandySelectedSenses?.[idx] || '';
     const effectiveSelectionText = (popupSelectionText && popupSelectionText.trim())
         ? popupSelectionText
         : selectedSense;
     
+    if (!cache[idx] && window.audioSources?.length && window.needsAudio) {
+        cache[idx] = await fetchAudioUrl(expression, reading || expression, profile);
+    }
+    const audio = cache[idx] || '';
     return await webkit.messageHandlers.mineEntry.postMessage({
+        profile,
         expression,
         reading,
         matched,
@@ -944,7 +947,7 @@ async function mineEntry(expression, reading, frequencies, pitches, rules, match
         selectedSense,
         audio,
         slotIndex: String(slotIndex),
-        selectedDictionary: selectedDictionaries[idx]?.name || '',
+        selectedDictionary,
         dictionaryMedia: JSON.stringify([...dictionaryMedia.values()])
     });
 }
@@ -1468,10 +1471,13 @@ function createTags(entry) {
     return container;
 }
 
-async function fetchAudioSources(template, expression, reading) {
-    const url = template
+async function fetchAudioSources(template, expression, reading, profile = window.hoshiContentLanguage || 'ja') {
+    let url = template
     .replace('{term}', encodeURIComponent(expression))
     .replace('{reading}', encodeURIComponent(reading));
+    if (url.startsWith('local-audio://')) {
+        url += `${url.includes('?') ? '&' : '?'}profile=${profile}`;
+    }
     try {
         const response = await fetch(hoshiSchemeUrl('audio', `?url=${encodeURIComponent(url)}`));
         const data = await response.json();
@@ -1485,14 +1491,14 @@ async function fetchAudioSources(template, expression, reading) {
     }
 }
 
-async function fetchAudioUrl(expression, reading) {
+async function fetchAudioUrl(expression, reading, profile = window.hoshiContentLanguage || 'ja') {
     const sources = window.audioSources;
     if (!sources?.length) {
         return null;
     }
     
     for (const source of sources) {
-        const entries = await fetchAudioSources(source.url, expression, reading);
+        const entries = await fetchAudioSources(source.url, expression, reading, profile);
         if (entries.length) {
             return entries[0].url;
         }
@@ -1501,6 +1507,7 @@ async function fetchAudioUrl(expression, reading) {
 }
 
 async function fetchAudioList(entryIndex) {
+    const profile = window.hoshiContentLanguage || 'ja';
     const cache = audioLists;
     if (cache[entryIndex]) {
         return cache[entryIndex];
@@ -1514,7 +1521,7 @@ async function fetchAudioList(entryIndex) {
     const list = [];
     const seen = new Set();
     for (const source of sources) {
-        const entries = await fetchAudioSources(source.url, entry.expression, entry.reading);
+        const entries = await fetchAudioSources(source.url, entry.expression, entry.reading, profile);
         for (const item of entries) {
             if (seen.has(item.url)) continue;
             seen.add(item.url);
@@ -1620,6 +1627,16 @@ async function playEntryAudio(entryIndex, sourceIndex = null) {
     }
 }
 
+function duplicateFields(entry) {
+    const readings = (entry.pitches || []).flatMap(pitch => pitch.transcriptions || [])
+        .map(value => value.trim()).filter(Boolean);
+    return {
+        '{expression}': entry.expression,
+        '{reading}': entry.reading || '',
+        '{ipa}': [...new Set(readings)].join(', ') || entry.reading || ''
+    };
+}
+
 async function checkDuplicates(entryIndex) {
     const entry = window.lookupEntries?.[entryIndex];
     if (!entry) {
@@ -1629,10 +1646,7 @@ async function checkDuplicates(entryIndex) {
     const generation = renderGeneration;
     let results;
     try {
-        results = await webkit.messageHandlers.duplicateCheck.postMessage({
-            '{expression}': entry.expression,
-            '{reading}': entry.reading
-        });
+        results = await webkit.messageHandlers.duplicateCheck.postMessage(duplicateFields(entry));
     } catch {
         if (generation !== renderGeneration) { return; }
         getButtonSlots('mine', entryIndex).forEach(slot => {
@@ -1729,8 +1743,7 @@ function showNotesAtIndex(entryIndex, slotIndex) {
     const entry = window.lookupEntries?.[entryIndex];
     if (!entry) { return; }
     webkit.messageHandlers.showNotes.postMessage({
-        '{expression}': entry.expression,
-        '{reading}': entry.reading,
+        ...duplicateFields(entry),
         slotIndex: String(slotIndex)
     });
 }

@@ -252,6 +252,7 @@ export type AnkiCardFormat = {
 export type DuplicateBehavior = "prevent" | "add" | "overwrite";
 
 export type AnkiSettings = {
+  profile: import("./profile.svelte").ProfileId;
   disabled: boolean;
   url: string | null;
   apiKey: string | null;

@@ -58,7 +58,7 @@
   import { SasayakiPlayer } from "./sasayakiPlayer.svelte";
   import MatchDialog from "./MatchDialog.svelte";
   import { dictConfig, frequencySortDictionary } from "./dictConfig.svelte";
-  import { activeProfile } from "./profile.svelte";
+  import { type ProfileId, activeProfile } from "./profile.svelte";
   import { hotkeyConfig, keyboardHotkey, readerHotkeys } from "./hotkeyConfig.svelte";
   import { statsConfig } from "./statsConfig.svelte";
   import { syncConfig } from "./syncConfig.svelte";
@@ -605,7 +605,7 @@
     const seq = ++lookupSeq;
     const response = await lookup(text);
     if (seq !== lookupSeq || !response.entries.length) return;
-    popupAnki = await invoke<PopupAnkiConfig>("anki_config");
+    popupAnki = await invoke<PopupAnkiConfig>("anki_config", { profile: contentLanguage });
     if (seq !== lookupSeq) return;
     let placement = popups[0]?.placement ?? { left: 0, top: 0, width: 0, height: 0 };
     let anchor = popups[0]?.anchor ?? null;
@@ -664,7 +664,7 @@
     const seq = ++lookupSeq;
     const response = await lookup(text);
     if (seq !== lookupSeq || !response.entries.length) return null;
-    popupAnki = await invoke<PopupAnkiConfig>("anki_config");
+    popupAnki = await invoke<PopupAnkiConfig>("anki_config", { profile: contentLanguage });
     if (seq !== lookupSeq) return null;
     const base = popups[index].placement;
     const screenRect = rect
@@ -703,10 +703,11 @@
     return invoke<KanjiResponse | null>("lookup_kanji", { character });
   }
 
-  function mineEntry(content: MineContent, popup: PopupInstance): Promise<boolean> {
-    return invoke<boolean>("anki_mine", {
+  function prepareMine(content: MineContent, popup: PopupInstance, profile: ProfileId) {
+    const request = {
       content,
       context: {
+        profile,
         sentence: popup.sentence,
         clozeOffset: popup.clozeOffset,
         documentTitle: title,
@@ -717,15 +718,16 @@
         sasayakiAudioFormat: sasayakiConfig.sasayakiAudioFormat,
       },
       slotIndex: Number(content.slotIndex) || 0,
-    });
+    };
+    return () => invoke<boolean>("anki_mine", request);
   }
 
-  function checkDuplicates(fields: Record<string, string>): Promise<boolean[]> {
-    return invoke<boolean[]>("anki_check_duplicates", { fields });
+  function checkDuplicates(fields: Record<string, string>, profile: ProfileId): Promise<boolean[]> {
+    return invoke<boolean[]>("anki_check_duplicates", { fields, profile });
   }
 
-  function showNotes(fields: Record<string, string>) {
-    invoke("anki_show_notes", { fields, slotIndex: Number(fields.slotIndex) || 0 });
+  function showNotes(fields: Record<string, string>, profile: ProfileId) {
+    invoke("anki_show_notes", { fields, profile, slotIndex: Number(fields.slotIndex) || 0 });
   }
 
   const chromeInset = 28;
@@ -2372,6 +2374,7 @@
 
   {#each popups as popup, i (popup.id)}
     <Popup
+      {contentLanguage}
       bind:this={popupViews[i]}
       entries={popup.entries}
       styles={popup.styles}
@@ -2407,7 +2410,7 @@
       onPress={() => closePopups(i + 1)}
       onClose={() => closePopups(i)}
       onHover={(over) => hider.hover(over ? i : -1)}
-      onMine={(content) => mineEntry(content, popup)}
+      onMine={(content, profile) => prepareMine(content, popup, profile)}
       onDuplicateCheck={checkDuplicates}
       onShowNotes={showNotes}
     />

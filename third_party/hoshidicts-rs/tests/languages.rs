@@ -15,7 +15,8 @@ fn archive() -> Vec<u8> {
         ["child","","","",1,["子供"],8,""],
         ["alias","","","",1,[["cat",["alternative"]]],9,""],
         ["loop","","","",1,[["loop",["alternative"]]],10,""],
-        ["take off","","","v_phr",1,["depart"],11,""]
+        ["take off","","","v_phr",1,["depart"],11,""],
+        ["dog","","","n",1,["犬"],12,""]
     ]"#;
     let mut data = vec![];
     let mut central = vec![];
@@ -101,7 +102,8 @@ fn english_words_and_traces() {
     let fixture = Fixture::new("en");
     let en = OwnedLookup::new_with_language(fixture.query(), "en").unwrap();
     for (input, base) in [("CATS","cat"), ("Walked","walk"), ("RUNNING","run"), ("went","go"),
-        ("children","child"), ("CAN’T","can"), ("can't","can"), ("took off","take off")] {
+        ("children","child"), ("CAN’T","can"), ("can't","can"), ("took off","take off"),
+        ("children's","child"), ("dogs'","dog"), ("goin'","go")] {
         let results = en.run(input, 8, 32).unwrap();
         let hit = results.results().iter().find(|v| v.term().expression() == base)
             .unwrap_or_else(|| panic!("no {base} for {input}"));
@@ -110,6 +112,19 @@ fn english_words_and_traces() {
     }
     for input in ["catalog", "took office", "食べました"] {
         assert!(en.run(input, 8, 32).unwrap().results().is_empty(), "{input}");
+    }
+}
+
+#[test]
+fn english_closing_quotes_are_boundaries_but_internal_apostrophes_are_not() {
+    let fixture = Fixture::new("quotes");
+    let en = OwnedLookup::new_with_language(fixture.query(), "en").unwrap();
+    for input in ["cat’.", "cat' ", "'cat'", "‘cat’.", "cat’"] {
+        let hits = en.run(input, 8, 32).unwrap();
+        assert!(hits.results().iter().any(|r| r.matched() == "cat" && r.term().expression() == "cat"), "{input}");
+    }
+    for input in ["cat'like", "cat’suffix"] {
+        assert!(en.run(input, 8, 3).unwrap().results().is_empty(), "{input}");
     }
 }
 

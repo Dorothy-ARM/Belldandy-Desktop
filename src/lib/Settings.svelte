@@ -471,7 +471,7 @@
   async function changeUseHachidori() {
     saveDictConfig();
     await setHachidori();
-    if (ankiReachable) await refreshAnkiData();
+    if (ankiReachable) await refreshAnkiData(ankiGeneration, true);
   }
 
   async function connectHachidori() {
@@ -690,54 +690,82 @@
     }
   }
 
+  let ankiGeneration = 0;
+
   async function loadAnki() {
-    anki = await invoke<AnkiSettings>("anki_get_settings");
-    ankiUrl = anki.url ?? "";
-    ankiApiKey = anki.apiKey ?? "";
-    if (anki.disabled) return;
-    ankiReachable = await invoke<boolean>("anki_reachable");
-    if (!ankiReachable) ankiReachable = await invoke<boolean>("anki_ping");
-    if (ankiReachable) await refreshAnkiData();
+    const generation = ++ankiGeneration;
+    const profile = activeProfile.id;
+    anki = null;
+    ankiReachable = false;
+    ankiError = "";
+    selectedFormatId = null;
+    connecting = false;
+    const loaded = await invoke<AnkiSettings>("anki_get_settings", { profile });
+    if (generation !== ankiGeneration || loaded.profile !== activeProfile.id) return;
+    anki = loaded;
+    ankiUrl = loaded.url ?? "";
+    ankiApiKey = loaded.apiKey ?? "";
+    if (!loaded.disabled) await refreshAnkiData(generation, true);
   }
 
-  async function refreshAnkiData() {
+  async function refreshAnkiData(generation: number, useCached = false) {
+    if (generation !== ankiGeneration || !anki || anki.profile !== activeProfile.id) return;
+    const profile = anki.profile;
     try {
-      anki = await invoke<AnkiSettings>("anki_fetch");
-      ankiReachable = true;
+      const reachable = (useCached && await invoke<boolean>("anki_reachable")) ||
+        await invoke<boolean>("anki_ping");
+      if (generation !== ankiGeneration || profile !== activeProfile.id) return;
+      ankiReachable = reachable;
+      if (!reachable) {
+        if (connecting) ankiError = () => t("无法连接到 AnkiConnect", "Could not connect to AnkiConnect");
+        return;
+      }
+      const updated = await invoke<AnkiSettings>("anki_fetch", { profile });
+      if (generation !== ankiGeneration || updated.profile !== activeProfile.id) return;
+      anki = updated;
       ankiError = "";
     } catch (err) {
+      if (generation !== ankiGeneration) return;
       ankiReachable = false;
       ankiError = String(err);
     }
   }
 
   async function saveAnki() {
-    if (!anki) return;
+    if (!anki || anki.profile !== activeProfile.id) return;
     anki.url = ankiUrl.trim() || null;
     anki.apiKey = ankiApiKey.trim() || null;
     await invoke("anki_save_settings", { config: $state.snapshot(anki) });
   }
 
   async function changeAnkiDisabled() {
+    const generation = ankiGeneration;
     await saveAnki();
-    ankiReachable = await invoke<boolean>("anki_ping");
-    if (ankiReachable) await refreshAnkiData();
+    await refreshAnkiData(generation);
   }
 
   async function connectAnki() {
     if (!anki) return;
+    const generation = ankiGeneration;
     connecting = true;
     ankiError = "";
     try {
       await saveAnki();
-      ankiReachable = await invoke<boolean>("anki_ping");
-      if (ankiReachable) await refreshAnkiData();
-      else ankiError = () => t("无法连接到 AnkiConnect", "Could not connect to AnkiConnect");
+      await refreshAnkiData(generation);
     } catch (err) {
-      ankiError = String(err);
+      if (generation === ankiGeneration) ankiError = String(err);
     } finally {
-      connecting = false;
+      if (generation === ankiGeneration) connecting = false;
     }
+  }
+
+  async function saveAndAutofill(formatId: string) {
+    if (!anki || anki.profile !== activeProfile.id) return;
+    const generation = ankiGeneration;
+    const profile = anki.profile;
+    await saveAnki();
+    const updated = await invoke<AnkiSettings>("anki_autofill_fields", { formatId, profile });
+    if (generation === ankiGeneration && updated.profile === activeProfile.id) anki = updated;
   }
 
   function noteTypeFields(format: AnkiCardFormat): string[] {
@@ -795,8 +823,7 @@
       icon: "plus-square",
     });
     selectedFormatId = id;
-    await saveAnki();
-    anki = await invoke<AnkiSettings>("anki_autofill_fields", { formatId: id });
+    await saveAndAutofill(id);
   }
 
   async function deleteCardFormat(format: AnkiCardFormat) {
@@ -812,8 +839,7 @@
 
   async function modelChanged(format: AnkiCardFormat) {
     format.fieldMappings = {};
-    await saveAnki();
-    anki = await invoke<AnkiSettings>("anki_autofill_fields", { formatId: format.id });
+    await saveAndAutofill(format.id);
   }
 
   function setMapping(format: AnkiCardFormat, field: string, value: string) {
@@ -911,10 +937,11 @@
 
   async function selectLocalAudio() {
     if (!anki) return;
+    const generation = ankiGeneration;
     const result = await open({
       filters: [{ name: t("音频数据库", "Audio Database"), extensions: ["db"] }],
     });
-    if (!result) return;
+    if (!result || generation !== ankiGeneration) return;
     anki.localAudioPath = result;
     await changeLocalAudioType("database");
   }
@@ -932,7 +959,7 @@
   $effect(() => {
     const timer = setInterval(async () => {
       if (tab !== "anki" || !anki || anki.disabled || ankiReachable) return;
-      if (await invoke<boolean>("anki_ping")) await refreshAnkiData();
+      await refreshAnkiData(ankiGeneration);
     }, 15000);
     return () => clearInterval(timer);
   });
@@ -984,7 +1011,6 @@
   const dictSort = new Sortable({ list: () => dictionaries[selected], commit: commitDictOrder });
 
   refresh();
-  loadAnki();
 </script>
 
 {#snippet cssMenu(Icon: typeof BookA, label: string, items: string[], snippet: (item: string) => string)}

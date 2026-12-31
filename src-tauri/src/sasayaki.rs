@@ -60,6 +60,9 @@ pub struct SasayakiImage {
 pub struct SasayakiMatchData {
     pub matches: Vec<SasayakiMatch>,
     pub unmatched: usize,
+    // Old and subtitle-based matches are treated as final.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
     #[serde(default)]
     pub images: Vec<SasayakiImage>,
 }
@@ -123,7 +126,8 @@ fn parse_cues(data: &[u8]) -> Vec<SasayakiCue> {
                 id: index.to_string(),
                 start_time: parse_timestamp(start),
                 end_time: parse_timestamp(end),
-                text: lines[2].trim_matches([' ', '\t']).to_string(),
+                text: lines[2..].iter().map(|s| s.trim()).filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>().join(" "),
             })
         })
         .collect()
@@ -188,7 +192,8 @@ fn flatten(html: &str) -> (Vec<char>, Vec<bool>, Vec<bool>) {
         let gap = &markup[found.end()..gap_end];
         let sentence_end = gap
             .chars()
-            .any(|c| SENTENCE_ENDERS.contains(&c) || c == BLOCK_BREAK);
+            .any(|c| SENTENCE_ENDERS.contains(&c) || c == BLOCK_BREAK)
+            || (gap.starts_with('.') && crate::aligner::english_period(&markup, found.end()));
         sentence_ends.push(sentence_end);
         segment_ends.push(!sentence_end && gap.chars().any(|c| SEGMENT_BREAKS.contains(&c)));
     }
@@ -365,6 +370,7 @@ fn match_cues(source: Source, cues: &[SasayakiCue]) -> SasayakiMatchData {
     SasayakiMatchData {
         matches,
         unmatched,
+        partial: false,
         images: source.images,
     }
 }
@@ -413,11 +419,39 @@ pub fn sasayaki_match(
     let cues = parse_cues(&data);
     let result = match_cues(build_source(&app, &id)?, &cues);
     let dir = library::book_dir(&app, &id).ok_or_else(|| format!("Book {id} was not found"))?;
-    let folder = library::load_metadata_at(&dir).unwrap().folder;
-    crate::sync::storage::shared()
-        .save_sasayaki_match(&result, &folder, &dir)
-        .map_err(|error| error.to_string())?;
+    publish_match(&dir, &result, None)?;
     Ok(result)
+}
+
+pub(crate) const NO_MATCH: &str = "No matching passages found in this book";
+
+fn should_publish(result: &SasayakiMatchData, saved: Option<&SasayakiMatchData>) -> Result<bool, String> {
+    if result.matches.is_empty() {
+        return Err(NO_MATCH.into());
+    }
+    let coverage = |data: &SasayakiMatchData| data.matches.iter().map(|m| m.length).sum::<usize>();
+    Ok(!result.partial || saved.is_none_or(|old| {
+        old.matches.is_empty() || (old.partial && coverage(result) > coverage(old))
+    }))
+}
+
+pub(crate) fn publish_match(
+    root: &Path, result: &SasayakiMatchData, audio: Option<String>,
+) -> Result<(), String> {
+    // Serialize the comparison with the same lock used by sync and the subtitle importer.
+    let mut storage = crate::sync::storage::shared();
+    let previous = if result.partial { library::read_json(&root.join(MATCH_FILE)) } else { None };
+    if !should_publish(result, previous.as_ref())? {
+        return Ok(());
+    }
+    let folder = library::load_metadata_at(root).ok_or("Book metadata is missing")?.folder;
+    storage.save_sasayaki_match(result, &folder, root).map_err(|e| e.to_string())?;
+    if let Some(path) = audio {
+        let mut playback = load_sasayaki_playback(root).unwrap_or_default();
+        playback.audio_path = Some(path);
+        save_sasayaki_playback(&playback, root)?;
+    }
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -518,15 +552,21 @@ pub(crate) fn audio_mime(path: &std::path::Path) -> &'static str {
 }
 
 fn parse_range(value: &str, len: u64) -> Option<(u64, u64)> {
-    let (start, end) = value.strip_prefix("bytes=")?.split_once('-')?;
-    let start: u64 = start.trim().parse().ok()?;
-    let end = end.trim();
-    let end = if end.is_empty() {
-        (start + CHUNK_SIZE - 1).min(len - 1)
-    } else {
-        end.parse::<u64>().ok()?.min(len - 1)
+    let last = len.checked_sub(1)?;
+    let (unit, spec) = value.trim().split_once('=')?;
+    if !unit.eq_ignore_ascii_case("bytes") { return None; }
+    let (start, end) = spec.split_once('-')?;
+    let number = |s: &str| {
+        if !s.bytes().all(|c| c.is_ascii_digit()) { return None; }
+        s.parse::<u64>().ok()
     };
-    (start <= end).then_some((start, end))
+    if start.is_empty() {
+        let suffix = number(end)?;
+        return (suffix > 0).then_some((len.saturating_sub(suffix.min(CHUNK_SIZE)), last));
+    }
+    let start = number(start)?;
+    let end = if end.is_empty() { last } else { number(end)?.min(last) };
+    (start <= end).then_some((start, end.min(start.saturating_add(CHUNK_SIZE - 1))))
 }
 
 pub fn audiobook_protocol(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
@@ -545,49 +585,45 @@ pub fn audiobook_protocol(app: &AppHandle, request: Request<Vec<u8>>) -> Respons
     let Some(path) = audio_path(app, id) else {
         return not_found();
     };
-    let (Ok(mut file), Ok(metadata)) = (File::open(&path), fs::metadata(&path)) else {
-        return not_found();
+    let Ok(file) = File::open(&path) else { return not_found() };
+    let Ok(metadata) = file.metadata() else { return not_found() };
+    audio_response(&request, file, metadata.len(), audio_mime(&path))
+}
+
+fn audio_response(
+    request: &Request<Vec<u8>>, mut file: File, len: u64, mime: &str,
+) -> Response<Vec<u8>> {
+    let mut response = Response::builder()
+        .header(CONTENT_TYPE, mime)
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Accept-Ranges", "bytes");
+    let mut ranges = request.headers().get_all("Range").iter();
+    let (start, size) = if let Some(header) = ranges.next() {
+        let range = header.to_str().ok().and_then(|s| parse_range(s, len));
+        let Some((start, end)) = range.filter(|_| ranges.next().is_none()) else {
+            return response.status(416)
+                .header("Content-Range", format!("bytes */{len}"))
+                .body(Vec::new()).unwrap();
+        };
+        response = response.status(206)
+            .header("Content-Range", format!("bytes {start}-{end}/{len}"));
+        (start, end - start + 1)
+    } else if len > CHUNK_SIZE && request.method() != "HEAD" {
+        response = response.status(206)
+            .header("Content-Range", format!("bytes 0-{}/{len}", CHUNK_SIZE - 1));
+        (0, CHUNK_SIZE)
+    } else {
+        (0, len)
     };
-    let len = metadata.len();
-    if len == 0 {
-        return not_found();
+    response = response.header("Content-Length", size);
+    if request.method() == "HEAD" {
+        return response.body(Vec::new()).unwrap();
     }
-    let mime = audio_mime(&path);
-
-    let range = request
-        .headers()
-        .get("Range")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| parse_range(value, len));
-
-    match range {
-        Some((start, end)) => {
-            let mut body = vec![0u8; (end - start + 1) as usize];
-            if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(&mut body).is_err() {
-                return not_found();
-            }
-            Response::builder()
-                .status(206)
-                .header(CONTENT_TYPE, mime)
-                .header("Access-Control-Allow-Origin", "*")
-                .header("Accept-Ranges", "bytes")
-                .header("Content-Range", format!("bytes {start}-{end}/{len}"))
-                .body(body)
-                .unwrap()
-        }
-        None => {
-            let mut body = Vec::new();
-            if file.read_to_end(&mut body).is_err() {
-                return not_found();
-            }
-            Response::builder()
-                .header(CONTENT_TYPE, mime)
-                .header("Access-Control-Allow-Origin", "*")
-                .header("Accept-Ranges", "bytes")
-                .body(body)
-                .unwrap()
-        }
+    let mut body = vec![0; size as usize];
+    if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(&mut body).is_err() {
+        return Response::builder().status(404).body(Vec::new()).unwrap();
     }
+    response.body(body).unwrap()
 }
 
 fn expand_cue(data: &SasayakiMatchData, cue: &SasayakiMatch, sentence: &str) -> (f64, f64) {
@@ -832,4 +868,80 @@ fn encode_opus(samples: &[i16], rate: u32, channels: usize) -> Option<Vec<u8>> {
             .ok()?;
     }
     Some(writer.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multiline_srt_keeps_all_text() {
+        let cues = parse_cues("1\r\n00:00:01,000 --> 00:00:02,500\r\n One \r\ntwo\r\n三\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\n次".as_bytes());
+        assert_eq!(cues.len(), 2);
+        assert_eq!(cues[0].text, "One two 三");
+        assert_eq!(cues[0].end_time, 2.5);
+        assert_eq!(cues[1].text, "次");
+    }
+
+    #[test]
+    fn preserve_final_or_better_matches_and_reject_empty_alignment() {
+        let result = |length, partial| -> SasayakiMatchData {
+            serde_json::from_value(serde_json::json!({
+                "unmatched": 0, "partial": partial, "matches": [{
+                    "id":"1","startTime":0,"endTime":3,"text":"cue","chapterIndex":0,"start":0,"length":length
+                }]
+            })).unwrap()
+        };
+        let mut empty = result(0, false);
+        empty.matches.clear();
+        assert!(should_publish(&empty, None).is_err());
+        let old = result(20, true);
+        assert_eq!(should_publish(&result(10, true), Some(&old)), Ok(false));
+        assert_eq!(should_publish(&result(20, true), Some(&old)), Ok(false));
+        assert_eq!(should_publish(&result(21, true), Some(&old)), Ok(true));
+        let legacy = serde_json::to_value(result(5, false)).unwrap();
+        assert!(legacy.get("partial").is_none());
+        let saved = serde_json::from_value(legacy).unwrap();
+        assert_eq!(should_publish(&old, Some(&saved)), Ok(false));
+        assert_eq!(should_publish(&result(10, false), Some(&old)), Ok(true));
+    }
+
+    #[test]
+    fn ranges_support_suffix_and_cap_allocations() {
+        assert_eq!(parse_range("bytes=-3", 10), Some((7, 9)));
+        assert_eq!(parse_range("bytes=-20", 10), Some((0, 9)));
+        assert_eq!(parse_range("bytes=8-100", 10), Some((8, 9)));
+        assert_eq!(parse_range("bytes=4-", u64::MAX), Some((4, CHUNK_SIZE + 3)));
+        assert_eq!(parse_range("bytes=0-999999999", 999999999), Some((0, CHUNK_SIZE - 1)));
+        assert_eq!(parse_range("bytes=0-", 0), None);
+    }
+
+    #[test]
+    fn range_protocol_returns_partial_or_416_without_falling_back() {
+        let root = crate::profiles::TestRoot::new();
+        fs::create_dir_all(&root.0).unwrap();
+        let path = root.0.join("test.m4b");
+        fs::write(&path, b"0123456789").unwrap();
+        let serve = |request| audio_response(&request, File::open(&path).unwrap(), 10, "audio/mp4");
+        let request = |s: &str| Request::builder().header("Range", s).body(vec![]).unwrap();
+        let response = serve(request("bytes=-3"));
+        assert_eq!(response.status(), 206);
+        assert_eq!(response.headers()["Content-Range"], "bytes 7-9/10");
+        assert_eq!(response.body(), b"789");
+        assert_eq!(serve(Request::new(vec![])).status(), 200);
+        for bad in ["bytes=10-", "bytes=4-3", "bytes=-0", "bytes=+1-2", "bytes=-",
+                    "bytes=0-1,2-3", "items=1-3", "bytes=18446744073709551616-"] {
+            let response = serve(request(bad));
+            assert_eq!(response.status(), 416, "{bad}");
+            assert_eq!(response.headers()["Content-Range"], "bytes */10");
+            assert!(response.body().is_empty());
+        }
+    }
+
+    #[test]
+    fn flatten_distinguishes_sentence_stops_from_abbreviations_and_decimals() {
+        let (text, ends, _) = flatten("<p>Mr. Lee saw Dr. Wu, e.g. at 3.14. He left. 次の文。終わり。</p>");
+        let stops: Vec<_> = text.into_iter().zip(ends).filter_map(|(c, end)| end.then_some(c)).collect();
+        assert_eq!(stops, ['4', 't', '文', 'り']);
+    }
 }

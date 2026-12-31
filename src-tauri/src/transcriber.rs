@@ -118,12 +118,8 @@ pub async fn sasayaki_transcribe(
     let audio = backend::prepare(&path)?;
     let duration = audio.duration;
 
-    let mut playback = sasayaki::load_sasayaki_playback(&root).unwrap_or_default();
-    playback.audio_path = Some(path.clone());
-    sasayaki::save_sasayaki_playback(&playback, &root).ok();
-
     let transcript_path = root.join(TRANSCRIPT_FILE);
-    let mut transcript = Transcript::open(&transcript_path, duration)?;
+    let mut transcript = Transcript::open(&transcript_path, duration, path.as_ref())?;
 
     progress(Progress::Transcribing {
         through: transcript.through,
@@ -206,12 +202,16 @@ pub async fn sasayaki_transcribe(
 
     let tokens = transcript.main_tokens();
     if tokens.is_empty() {
-        return Ok(());
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+        return Err(sasayaki::NO_MATCH.into());
     }
 
     progress(Progress::Aligning);
     let book = app.clone();
     let measuring = cancel.clone();
+    let audio_path = path.clone();
     let (source, transcript, mut tokens, mut result) =
         tauri::async_runtime::spawn_blocking(move || {
             let source = sasayaki::build_source(&book, &id)?;
@@ -231,7 +231,8 @@ pub async fn sasayaki_transcribe(
         .await
         .unwrap()?;
 
-    if transcript.is_complete() {
+    let complete = transcript.is_complete();
+    if complete {
         #[cfg(target_os = "macos")]
         let transcript = {
             let mut transcript = transcript;
@@ -292,10 +293,8 @@ pub async fn sasayaki_transcribe(
         .await
         .unwrap();
     }
-    let folder = library::load_metadata_at(&root).unwrap().folder;
-    crate::sync::storage::shared()
-        .save_sasayaki_match(&result, &folder, &root)
-        .map_err(|error| error.to_string())
+    result.partial = !complete || cancel.is_cancelled();
+    sasayaki::publish_match(&root, &result, Some(audio_path))
 }
 
 #[cfg(target_os = "macos")]

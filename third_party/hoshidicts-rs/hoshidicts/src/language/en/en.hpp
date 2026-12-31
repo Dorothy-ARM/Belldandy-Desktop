@@ -3,6 +3,7 @@
 #include "hoshidicts/language.hpp"
 
 namespace language::en {
+bool is_closing_quote(char32_t next, char32_t following);
 const LanguageProcessor& get();
 std::vector<TextVariant> preprocess(const std::string& text);
 std::vector<DeinflectionResult> deinflect(const std::string& text);
