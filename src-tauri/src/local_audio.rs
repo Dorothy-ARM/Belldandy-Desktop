@@ -1,10 +1,32 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
 
 use rusqlite::{Connection, OpenFlags};
 use serde_json::json;
 use tauri::AppHandle;
 
 use crate::anki;
+
+const MAX_FALLBACK_MISS_CACHE: usize = 4096;
+static FALLBACK_MISSES: LazyLock<Mutex<(String, HashSet<String>)>> =
+    LazyLock::new(|| Mutex::new((String::new(), HashSet::new())));
+
+fn fallback_miss_cached(db_key: &str, lower: &str) -> bool {
+    let guard = FALLBACK_MISSES.lock().unwrap();
+    guard.0 == db_key && guard.1.contains(lower)
+}
+
+fn record_fallback_miss(db_key: &str, lower: &str) {
+    let mut guard = FALLBACK_MISSES.lock().unwrap();
+    if guard.0 != db_key {
+        guard.0 = db_key.to_string();
+        guard.1.clear();
+    } else if guard.1.len() >= MAX_FALLBACK_MISS_CACHE {
+        guard.1.clear();
+    }
+    guard.1.insert(lower.to_string());
+}
 
 const DEFAULT_SOURCES: [&str; 10] = [
     "nhk16",
@@ -75,8 +97,26 @@ pub fn source_list(app: &AppHandle, url: &str) -> Vec<u8> {
     lookup(app, url).unwrap_or_else(|| EMPTY_RESPONSE.as_bytes().to_vec())
 }
 
+fn db_cache_key(path: &std::path::Path) -> String {
+    let stamp = std::fs::metadata(path)
+        .ok()
+        .map(|meta| {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            format!("{}:{mtime}", meta.len())
+        })
+        .unwrap_or_default();
+    format!("{}|{stamp}", path.to_string_lossy())
+}
+
 fn lookup(app: &AppHandle, url: &str) -> Option<Vec<u8>> {
-    lookup_in(&open_db(app)?, url)
+    let path = db_path(app)?;
+    let key = db_cache_key(&path);
+    let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    lookup_in_with_key(&conn, url, Some(&key))
 }
 
 fn english_title_case(text: &str) -> String {
@@ -110,7 +150,12 @@ fn english_order_sql() -> &'static str {
      END, source, display, file"
 }
 
+#[cfg(test)]
 fn lookup_in(conn: &Connection, url: &str) -> Option<Vec<u8>> {
+    lookup_in_with_key(conn, url, None)
+}
+
+fn lookup_in_with_key(conn: &Connection, url: &str, db_key: Option<&str>) -> Option<Vec<u8>> {
     let term = query_param(url, "term").unwrap_or_default();
     let reading = katakana_to_hiragana(&query_param(url, "reading").unwrap_or_default());
 
@@ -144,7 +189,9 @@ fn lookup_in(conn: &Connection, url: &str) -> Option<Vec<u8>> {
             vec![&term, clean, &straight, &lower, &title, &upper, profile_arg],
             english || latin,
         )?;
-        if sources.is_empty() {
+        let miss_key = term.to_lowercase();
+        let already_missed = db_key.is_some_and(|key| fallback_miss_cached(key, &miss_key));
+        if sources.is_empty() && !already_missed {
             let fallback_sql = format!(
                 "SELECT source, display, file, expression, reading, 0 AS rank FROM entries
                  WHERE LOWER(expression) IN (LOWER(?1), LOWER(?2), LOWER(?3), ?4, LOWER(?5), LOWER(?6)) AND {AUDIO_FILE_FILTER}
@@ -156,6 +203,9 @@ fn lookup_in(conn: &Connection, url: &str) -> Option<Vec<u8>> {
                 vec![&term, clean, &straight, &lower, &title, &upper, profile_arg],
                 english || latin,
             )?;
+            if sources.is_empty() && let Some(key) = db_key {
+                record_fallback_miss(key, &miss_key);
+            }
         }
     }
     if sources.is_empty() && !matches!(profile.as_deref(), Some("ja" | "en")) && latin && !reading.is_empty() && reading != term {
@@ -383,5 +433,32 @@ mod tests {
                 "Longman LPD3 英音 UK"
             ]
         );
+    }
+
+    #[test]
+    fn fallback_miss_cache_records_and_skips_repeated_full_scans() {
+        let conn = database();
+        let db_key = "test_db_miss_cache_v1";
+        let miss: Value = serde_json::from_slice(
+            &lookup_in_with_key(&conn, "local-audio://?term=nonexistentword&profile=en", Some(db_key)).unwrap(),
+        )
+        .unwrap();
+        assert!(miss["audioSources"].as_array().unwrap().is_empty());
+        assert!(fallback_miss_cached(db_key, "nonexistentword"));
+        // Insert a weird mixed-case row that only LOWER() fallback would catch;
+        // because the cache remembers the miss for db_key, it avoids rescanning.
+        conn.execute_batch("INSERT INTO entries VALUES ('OALD10 1 US (美音)',NULL,'m.mp3','nOnExIsTeNtWoRd',NULL);")
+            .unwrap();
+        let cached: Value = serde_json::from_slice(
+            &lookup_in_with_key(&conn, "local-audio://?term=nonexistentword&profile=en", Some(db_key)).unwrap(),
+        )
+        .unwrap();
+        assert!(cached["audioSources"].as_array().unwrap().is_empty());
+        // Different db_key invalidates the cache and finds the mixed-case entry.
+        let fresh: Value = serde_json::from_slice(
+            &lookup_in_with_key(&conn, "local-audio://?term=nonexistentword&profile=en", Some("test_db_miss_cache_v2")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(fresh["audioSources"].as_array().unwrap().len(), 1);
     }
 }

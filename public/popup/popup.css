@@ -47,6 +47,16 @@ body {
     padding: calc(4px * var(--popup-scale)) 0 calc(5px * var(--popup-scale));
 }
 
+body:not(.two-column) .entry {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 120px;
+}
+
+body:not(.two-column) .glossary-group:not([open]) {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 32px;
+}
+
 .entry-header {
     display: flow-root;
     padding-top: calc(6px * var(--popup-scale));

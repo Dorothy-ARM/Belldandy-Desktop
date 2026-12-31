@@ -732,7 +732,10 @@ pub async fn fetch_audio_source_list(app: &AppHandle, uri: &str) -> Result<Vec<u
         .map_err(|e| e.to_string())?
         .into_owned();
     if target.starts_with("local-audio://") {
-        return Ok(local_audio::source_list(app, &target));
+        let app = app.clone();
+        return tauri::async_runtime::spawn_blocking(move || local_audio::source_list(&app, &target))
+            .await
+            .map_err(|e| e.to_string());
     }
     let client = http_client_for(&target)?;
     let resp = client

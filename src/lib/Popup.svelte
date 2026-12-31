@@ -96,6 +96,7 @@
 
   let iframeEl: HTMLIFrameElement;
   let channelReady = $state(false);
+  let showGeneration = 0;
   const ankiOwner = {};
 
   function send(msg: unknown) {
@@ -179,25 +180,39 @@
         channelReady = true;
         send({ hoshi: "ack" });
         break;
-      case "popup-redirect":
-        onRedirect(m.query).then((r) =>
-          send({
-            hoshi: "redirect-result",
-            id: m.id,
-            count: r.entries.length,
-            entries: r.entries,
-            styles: r.styles,
-          }),
-        );
+      case "popup-redirect": {
+        const gen = showGeneration;
+        onRedirect(m.query)
+          .then((r) => {
+            if (gen !== showGeneration) {
+              send({ hoshi: "redirect-result", id: m.id, count: 0, entries: [], styles: {}, stale: true });
+              return;
+            }
+            send({
+              hoshi: "redirect-result",
+              id: m.id,
+              count: r.entries.length,
+              entries: r.entries,
+              styles: r.styles,
+            });
+          })
+          .catch(() =>
+            send({ hoshi: "redirect-result", id: m.id, count: 0, entries: [], styles: {}, error: true }),
+          );
         break;
+      }
       case "audio-menu":
         showAudioMenu(m.entryIndex, m.names, m.selected);
         break;
-      case "popup-kanji":
-        onKanjiRedirect(m.character).then((result) =>
-          send({ hoshi: "kanji-result", id: m.id, result }),
-        );
+      case "popup-kanji": {
+        const gen = showGeneration;
+        onKanjiRedirect(m.character)
+          .then((result) =>
+            send({ hoshi: "kanji-result", id: m.id, result: gen === showGeneration ? result : null }),
+          )
+          .catch(() => send({ hoshi: "kanji-result", id: m.id, result: null }));
         break;
+      }
       case "popup-selected": {
         const frame = iframeEl.getBoundingClientRect();
         const container = iframeEl.parentElement!.getBoundingClientRect();
@@ -265,6 +280,7 @@
   $effect(() => {
     if (!channelReady || entries === lastShown || (!entries.length && !fill)) return;
     lastShown = entries;
+    showGeneration++;
     send({
       hoshi: "show",
       entries: $state.snapshot(entries),

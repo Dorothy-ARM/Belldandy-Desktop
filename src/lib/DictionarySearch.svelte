@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { ClipboardPaste, Search } from "@lucide/svelte";
   import Popup from "./Popup.svelte";
@@ -35,8 +36,8 @@
   let query = $state("");
   let searchText = $state("");
   let resultProfile = $state<ProfileId>("ja");
-  let entries = $state<LookupEntry[]>([]);
-  let styles = $state<Record<string, string>>({});
+  let entries = $state.raw<LookupEntry[]>([]);
+  let styles = $state.raw<Record<string, string>>({});
   let popups = $state<PopupInstance[]>([]);
   let popupAnki = $state<PopupAnkiConfig | null>(null);
   let importedFonts = $state<FontInfo[]>([]);
@@ -45,6 +46,8 @@
   let paneView = $state<Popup>();
   let popupViews = $state<Popup[]>([]);
   let lookupSeq = 0;
+  let composing = false;
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   const hider = cursorExitHider(closePopups);
 
   function lookup(text: string): Promise<LookupResponse> {
@@ -75,37 +78,73 @@
 
   function closePopups(keep = 0) {
     lookupSeq++;
-    popups = popups.slice(0, keep);
+    if (popups.length > keep) {
+      popups = popups.slice(0, keep);
+    }
   }
 
-  async function runLookup() {
+  function cancelDebounce() {
+    if (debounceTimer !== null) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+  }
+
+  async function runLookup(targetText = query) {
+    cancelDebounce();
     closePopups();
     clozeOffset = null;
     const profile = activeProfile.id;
-    const trimmed = query.trim();
+    const trimmed = targetText.trim();
     const seq = lookupSeq;
     if (!trimmed) {
       resetResults();
       return;
     }
-    const response = await lookup(trimmed);
+    const [response, anki] = await Promise.all([
+      lookup(trimmed),
+      invoke<PopupAnkiConfig>("anki_config", { profile }),
+    ]);
     if (seq !== lookupSeq) return;
-    popupAnki = await invoke<PopupAnkiConfig>("anki_config", { profile });
-    if (seq !== lookupSeq) return;
+    popupAnki = anki;
     resultProfile = profile;
     searchText = trimmed;
     entries = response.entries;
     styles = response.styles;
   }
 
+  function scheduleLookup(targetText: string, immediate = false) {
+    cancelDebounce();
+    lookupSeq++;
+    if (!targetText.trim()) {
+      clearResults();
+      return;
+    }
+    if (immediate) {
+      runLookup(targetText);
+      return;
+    }
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      runLookup(targetText);
+    }, 160);
+  }
+
   function clearResults() {
+    cancelDebounce();
     closePopups();
     resetResults();
   }
 
   async function paneRedirect(text: string): Promise<LookupResponse> {
+    if (activeProfile.id !== resultProfile) {
+      return { entries: [], styles: {} };
+    }
     closePopups();
     const response = await lookup(text);
+    if (activeProfile.id !== resultProfile) {
+      return { entries: [], styles: {} };
+    }
     if (response.entries.length) {
       clozeOffset = searchText.endsWith(text) ? searchText.length - text.length : null;
     }
@@ -127,10 +166,12 @@
     const profile = activeProfile.id;
     if (profile !== resultProfile) return null;
     const seq = ++lookupSeq;
-    const response = await lookup(text);
+    const [response, anki] = await Promise.all([
+      lookup(text),
+      invoke<PopupAnkiConfig>("anki_config", { profile }),
+    ]);
     if (seq !== lookupSeq || !response.entries.length) return null;
-    popupAnki = await invoke<PopupAnkiConfig>("anki_config", { profile });
-    if (seq !== lookupSeq) return null;
+    popupAnki = anki;
     const base = index < 0 ? paneEl?.getBoundingClientRect() : null;
     const parent = index < 0
       ? { left: base?.left ?? 0, top: base?.top ?? 0, width: base?.width ?? 0 }
@@ -195,7 +236,7 @@
         since = count;
         if (text?.trim()) {
           query = text.trim();
-          runLookup();
+          scheduleLookup(query, true);
         }
         await new Promise((resolve) => setTimeout(resolve, 300));
       }
@@ -240,11 +281,23 @@
   });
 
   $effect(() => {
-    activeProfile.id;
-    if (query.trim()) {
-      runLookup();
+    const profile = activeProfile.id;
+    if (!active) {
+      cancelDebounce();
+      lookupSeq++;
+      return;
     }
+    untrack(() => {
+      cancelDebounce();
+      lookupSeq++;
+      const trimmed = query.trim();
+      if (trimmed && profile !== resultProfile) {
+        runLookup(trimmed);
+      }
+    });
   });
+
+  $effect(() => () => cancelDebounce());
 
   invoke<FontInfo[]>("list_fonts").then((fonts) => (importedFonts = fonts));
 </script>
@@ -275,6 +328,16 @@
         autocapitalize="off"
         spellcheck="false"
         value={query}
+        oncompositionstart={() => {
+          composing = true;
+          cancelDebounce();
+          lookupSeq++;
+        }}
+        oncompositionend={(e) => {
+          composing = false;
+          query = e.currentTarget.value;
+          scheduleLookup(query, false);
+        }}
         oninput={(e) => {
           const input = e.currentTarget;
           if (activeProfile.id === "ja" && dictConfig.convertRomajiToKana && e instanceof InputEvent && !e.isComposing) {
@@ -283,6 +346,9 @@
             input.setSelectionRange(newSelectionStart, newSelectionStart);
           }
           query = input.value;
+          if (!composing && !(e instanceof InputEvent && e.isComposing)) {
+            scheduleLookup(query, false);
+          }
         }}
         onfocus={() => {
           if (activeProfile.id === "ja" && dictConfig.autoSwitchJapaneseIME) invoke("set_japanese_ime", { enable: true });
@@ -291,11 +357,11 @@
           if (dictConfig.autoSwitchJapaneseIME) invoke("set_japanese_ime", { enable: false });
         }}
         onkeydown={(e) => {
-          if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
+          if (e.key !== "Enter" || e.isComposing || composing || e.keyCode === 229) return;
           e.preventDefault();
           if (activeProfile.id === "ja" && dictConfig.convertRomajiToKana) query = convertToKana(query);
           e.currentTarget.blur();
-          runLookup();
+          scheduleLookup(query, true);
         }}
       />
     </label>

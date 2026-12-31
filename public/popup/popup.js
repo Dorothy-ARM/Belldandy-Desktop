@@ -27,6 +27,40 @@ let audioLists = {};
 let lastSelection = '';
 let currentDictionaryMedia = null;
 let selectedDictionaries = {};
+const headDictStyleNodes = new Map();
+const headDictStyleRaw = new Map();
+
+function escapeCssAttr(value) {
+    return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function escapeHtmlAttr(value) {
+    return String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function ensureHeadDictStyle(dictName, rawCss) {
+    const css = rawCss ?? '';
+    if (headDictStyleNodes.has(dictName) && headDictStyleRaw.get(dictName) === css) {
+        return;
+    }
+    let styleEl = headDictStyleNodes.get(dictName);
+    if (!styleEl || !styleEl.isConnected) {
+        styleEl = document.createElement('style');
+        styleEl.dataset.dictStyle = dictName;
+        document.head.appendChild(styleEl);
+        headDictStyleNodes.set(dictName, styleEl);
+    }
+    headDictStyleRaw.set(dictName, css);
+    const escaped = escapeCssAttr(dictName);
+    styleEl.textContent = `:where(div)[data-dictionary="${escaped}"] {\n@media (prefers-color-scheme: light) { color: #000; }\n@media (prefers-color-scheme: dark) { color: #fff; }\n${css}\n}`;
+}
+
+window.syncDictionaryStyles = function(styles) {
+    if (!styles || typeof styles !== 'object') return;
+    for (const [dictName, css] of Object.entries(styles)) {
+        ensureHeadDictStyle(dictName, css);
+    }
+};
 
 // The parent translates UI strings. Change labels in place to preserve selections and scroll.
 let popupLabels = {};
@@ -308,7 +342,7 @@ function constructDictCss(css, dictName) {
     if (!css) {
         return '';
     }
-    const prefix = `.yomitan-glossary [data-dictionary="${dictName}"]`;
+    const prefix = `.yomitan-glossary [data-dictionary="${escapeCssAttr(dictName)}"]`;
     const parts = [];
     let i = 0;
     while (i < css.length) {
@@ -444,145 +478,120 @@ const COMPACT_GLOSSARIES_ANKI = `.yomitan-glossary ul[data-sc-content="glossary"
 // 25.01.2026: fixed jmdict
 // 19.02.2026: fixed jmdict legacy
 // 24.03.2026: fixed compact glossaries for jmdict legacy
-function constructSingleGlossaryHtml(entryIndex) {
+function constructGlossariesForMining(entryIndex) {
     if (!window.lookupEntries || entryIndex >= window.lookupEntries.length) {
-        return {};
+        return { glossary: null, singleGlossaries: {} };
     }
-    
-    const entry = window.lookupEntries[entryIndex];
-    const glossaries = {};
-    
-    let lastDict = null;
-    let currentGlossary = '';
-    let prevTags = null;
-    const flush = () => {
-        if (!lastDict) {
-            return;
-        }
-        
-        let html = `<div style="text-align: left;" class="yomitan-glossary"><ol>${currentGlossary}</ol>`;
-        const css = window.dictionaryStyles?.[lastDict] ?? '';
-        if (css) {
-            const scopedCss = constructDictCss(css, lastDict);
-            const formatted = scopedCss
-            .replace(/\s+/g, ' ')
-            .replace(/\s*\{\s*/g, ' { ')
-            .replace(/\s*\}\s*/g, ' }\n')
-            .replace(/;\s*/g, '; ')
-            .trim();
-            html += `<style>${formatted}</style>`;
-        }
-        if (window.compactGlossariesAnki) {
-            html += `<style>${COMPACT_GLOSSARIES_ANKI}</style>`;
-        }
-        html += `</div>`;
-        glossaries[lastDict] = html;
-        currentGlossary = '';
-    };
-    
-    entry.glossaries.forEach(g => {
-        const dictName = g.dictionary;
-        const dictChanged = lastDict !== dictName;
-        if (dictChanged) {
-            flush();
-            lastDict = dictName;
-            prevTags = null;
-        }
-        
-        const tempDiv = document.createElement('div');
-        try {
-            renderStructuredContent(tempDiv, JSON.parse(g.content), null, dictName, true);
-        } catch {
-            renderStructuredContent(tempDiv, g.content, null, dictName, true);
-        }
-        
-        const parsedTags = parseTags(g.definitionTags).filter(tag => !NUMERIC_TAG.test(tag));
-        const posTags = [...new Set(parsedTags.filter(isPartOfSpeech))].sort();
-        const currentTags = JSON.stringify(posTags);
-        const filteredTags = parsedTags.filter(tag => !isPartOfSpeech(tag) || !(prevTags !== null && prevTags === currentTags));
-        const tags = filteredTags.length > 0 ? filteredTags.join(', ') : '';
-        const content = applyTableStyles(tempDiv.innerHTML);
-        let label = '';
-        if (dictChanged) {
-            label = tags ? `(${tags}, ${dictName})` : `(${dictName})`;
-        } else {
-            label = tags ? `(${tags})` : '';
-        }
-        currentGlossary += `<li data-dictionary="${dictName}"><i>${label}</i> <span>${content}</span></li>`;
-        prevTags = currentTags;
-    });
-    
-    flush();
-    return glossaries;
-}
 
-function constructGlossaryHtml(entryIndex) {
-    if (!window.lookupEntries || entryIndex >= window.lookupEntries.length) {
-        return null;
-    }
-    
     const entry = window.lookupEntries[entryIndex];
+    const singleGlossaries = Object.create(null);
+    const formattedStyles = new Map();
+    const getFormattedStyle = (dictName) => {
+        if (formattedStyles.has(dictName)) return formattedStyles.get(dictName);
+        const css = window.dictionaryStyles?.[dictName] ?? '';
+        const formatted = css
+            ? constructDictCss(css, dictName)
+                .replace(/\s+/g, ' ')
+                .replace(/\s*\{\s*/g, ' { ')
+                .replace(/\s*\}\s*/g, ' }\n')
+                .replace(/;\s*/g, '; ')
+                .trim()
+            : '';
+        formattedStyles.set(dictName, formatted);
+        return formatted;
+    };
+
+    let singleLastDict = null;
+    let singleCurrent = '';
+    let singlePrevTags = null;
+    const flushSingle = () => {
+        if (!singleLastDict) return;
+        let html = `<div style="text-align: left;" class="yomitan-glossary"><ol>${singleCurrent}</ol>`;
+        const formatted = getFormattedStyle(singleLastDict);
+        if (formatted) html += `<style>${formatted}</style>`;
+        if (window.compactGlossariesAnki) html += `<style>${COMPACT_GLOSSARIES_ANKI}</style>`;
+        html += `</div>`;
+        singleGlossaries[singleLastDict] = html;
+        singleCurrent = '';
+    };
+
     let glossaryItems = '';
-    const styles = {};
-    let lastDict = '';
-    let prevTags = null;
-    let index = 0;
-    
+    const usedStyles = new Map();
+    let allLastDict = '';
+    let allPrevTags = null;
+    let allIndex = 0;
+
     entry.glossaries.forEach(g => {
         const dictName = g.dictionary;
-        if (window.excludedDictionaries.includes(dictName)) {
-            return;
-        }
-        
+        const escapedAttr = escapeHtmlAttr(dictName);
         const tempDiv = document.createElement('div');
         try {
             renderStructuredContent(tempDiv, JSON.parse(g.content), null, dictName, true);
         } catch {
             renderStructuredContent(tempDiv, g.content, null, dictName, true);
         }
-        
-        index++;
-        let label = '';
+        const content = applyTableStyles(tempDiv.innerHTML);
         const parsedTags = parseTags(g.definitionTags).filter(tag => !NUMERIC_TAG.test(tag));
         const posTags = [...new Set(parsedTags.filter(isPartOfSpeech))].sort();
         const currentTags = JSON.stringify(posTags);
-        const filteredTags = parsedTags.filter(tag => !isPartOfSpeech(tag) || !(prevTags !== null && prevTags === currentTags));
-        const tags = filteredTags.length > 0 ? filteredTags.join(', ') : '';
-        if (dictName !== lastDict) {
-            index = 1;
-            lastDict = dictName;
-            label = tags ? `(${index}, ${tags}, ${dictName})` : `(${index}, ${dictName})`
+
+        const singleDictChanged = singleLastDict !== dictName;
+        if (singleDictChanged) {
+            flushSingle();
+            singleLastDict = dictName;
+            singlePrevTags = null;
         }
-        else {
-            label = tags ? `(${index}, ${tags})` : `(${index})`
-        }
-        
-        const content = applyTableStyles(tempDiv.innerHTML);
-        glossaryItems += `<li data-dictionary="${dictName}"><i>${label}</i> <span>${content}</span></li>`;
-        prevTags = currentTags;
-        
-        const css = window.dictionaryStyles?.[dictName];
-        if (css && !styles[dictName]) {
-            styles[dictName] = css;
+        const singleFiltered = parsedTags.filter(tag => !isPartOfSpeech(tag) || !(singlePrevTags !== null && singlePrevTags === currentTags));
+        const singleTags = singleFiltered.length > 0 ? singleFiltered.join(', ') : '';
+        const singleLabel = singleDictChanged
+            ? (singleTags ? `(${singleTags}, ${dictName})` : `(${dictName})`)
+            : (singleTags ? `(${singleTags})` : '');
+        singleCurrent += `<li data-dictionary="${escapedAttr}"><i>${escapeHtmlAttr(singleLabel)}</i> <span>${content}</span></li>`;
+        singlePrevTags = currentTags;
+
+        if (!window.excludedDictionaries.includes(dictName)) {
+            allIndex++;
+            const allFiltered = parsedTags.filter(tag => !isPartOfSpeech(tag) || !(allPrevTags !== null && allPrevTags === currentTags));
+            const allTags = allFiltered.length > 0 ? allFiltered.join(', ') : '';
+            let allLabel = '';
+            if (dictName !== allLastDict) {
+                allIndex = 1;
+                allLastDict = dictName;
+                allLabel = allTags ? `(${allIndex}, ${allTags}, ${dictName})` : `(${allIndex}, ${dictName})`;
+            } else {
+                allLabel = allTags ? `(${allIndex}, ${allTags})` : `(${allIndex})`;
+            }
+            glossaryItems += `<li data-dictionary="${escapedAttr}"><i>${escapeHtmlAttr(allLabel)}</i> <span>${content}</span></li>`;
+            allPrevTags = currentTags;
+            if (!usedStyles.has(dictName)) {
+                const formatted = getFormattedStyle(dictName);
+                if (formatted) usedStyles.set(dictName, formatted);
+            }
         }
     });
-    
+
+    flushSingle();
+
     let stylesHtml = '';
-    for (const [dictName, css] of Object.entries(styles)) {
-        const scopedCss = constructDictCss(css, dictName);
-        const formatted = scopedCss
-        .replace(/\s+/g, ' ')
-        .replace(/\s*\{\s*/g, ' { ')
-        .replace(/\s*\}\s*/g, ' }\n')
-        .replace(/;\s*/g, '; ')
-        .trim();
+    for (const formatted of usedStyles.values()) {
         stylesHtml += `<style>${formatted}</style>`;
     }
     if (window.compactGlossariesAnki) {
         stylesHtml += `<style>${COMPACT_GLOSSARIES_ANKI}</style>`;
     }
-    
-    return `<div style="text-align: left;" class="yomitan-glossary"><ol>${glossaryItems}</ol>${stylesHtml}</div>`;
+
+    return {
+        glossary: `<div style="text-align: left;" class="yomitan-glossary"><ol>${glossaryItems}</ol>${stylesHtml}</div>`,
+        singleGlossaries,
+    };
+}
+
+function constructSingleGlossaryHtml(entryIndex) {
+    return constructGlossariesForMining(entryIndex).singleGlossaries;
+}
+
+function constructGlossaryHtml(entryIndex) {
+    return constructGlossariesForMining(entryIndex).glossary;
 }
 
 function constructFrequencyHtml(frequencies) {
@@ -903,15 +912,15 @@ function getFrequencyHarmonicRank(frequencies) {
 
 async function mineEntry(expression, reading, frequencies, pitches, rules, matched, entryIndex, popupSelectionText, slotIndex) {
     const idx = entryIndex || 0;
+    const generation = renderGeneration;
     const profile = window.hoshiContentLanguage || 'ja';
     const cache = audioUrls;
     const furigana = constructFurigana(expression, reading);
     const furiganaPlain = constructFuriganaPlain(expression, reading);
     currentDictionaryMedia = new Map();
-    const glossary = constructGlossaryHtml(idx);
+    const { glossary, singleGlossaries } = constructGlossariesForMining(idx);
     const freqHarmonicRank = getFrequencyHarmonicRank(frequencies);
     const frequenciesHtml = constructFrequencyHtml(frequencies);
-    const singleGlossaries = constructSingleGlossaryHtml(idx);
     const dictionaryMedia = currentDictionaryMedia;
     currentDictionaryMedia = null;
     const pitchPositions = constructPitchPositionHtml(pitches);
@@ -926,6 +935,9 @@ async function mineEntry(expression, reading, frequencies, pitches, rules, match
     
     if (!cache[idx] && window.audioSources?.length && window.needsAudio) {
         cache[idx] = await fetchAudioUrl(expression, reading || expression, profile);
+    }
+    if (generation !== renderGeneration) {
+        return false;
     }
     const audio = cache[idx] || '';
     return await webkit.messageHandlers.mineEntry.postMessage({
@@ -965,7 +977,13 @@ function renderStructuredContent(parent, node, language = null, dictName = null,
                         parent.setAttribute('lang', detected);
                     }
                 }
-                parent.appendChild(document.createTextNode(line));
+                if (!exporting && parent.tagName === 'RUBY' && line.trim()) {
+                    const span = document.createElement('span');
+                    span.textContent = line;
+                    parent.appendChild(span);
+                } else {
+                    parent.appendChild(document.createTextNode(line));
+                }
             }
         });
         return;
@@ -1565,6 +1583,9 @@ function playWordAudio(audioUrl) {
 }
 
 function reportButtonRects() {
+    if (window.__hasButtonRectsConsumer === false) {
+        return;
+    }
     const rects = [...document.querySelectorAll('.button-slot:not([hidden])')].map(slot => {
         const rect = slot.getBoundingClientRect();
         return {
@@ -1637,7 +1658,10 @@ function duplicateFields(entry) {
     };
 }
 
-async function checkDuplicates(entryIndex) {
+async function checkDuplicates(entryIndex, attempt = 0) {
+    if (!window.cardFormatCount) {
+        return;
+    }
     const entry = window.lookupEntries?.[entryIndex];
     if (!entry) {
         return;
@@ -1652,9 +1676,10 @@ async function checkDuplicates(entryIndex) {
         getButtonSlots('mine', entryIndex).forEach(slot => {
             updateButtonSlot(slot, { state: 'error', enabled: false });
         });
+        const delay = Math.min(2000 * (2 ** Math.min(attempt, 3)), 15000);
         setTimeout(() => {
-            if (generation === renderGeneration) { checkDuplicates(entryIndex); }
-        }, 2000);
+            if (generation === renderGeneration) { checkDuplicates(entryIndex, attempt + 1); }
+        }, delay);
         return;
     }
     if (generation !== renderGeneration || results === null) {
@@ -1679,7 +1704,7 @@ function recheckDuplicates() {
         [...document.querySelectorAll('.button-slot[data-kind="mine"]')]
             .map(slot => Number(slot.dataset.entryIndex))
     );
-    indices.forEach(checkDuplicates);
+    indices.forEach((idx) => checkDuplicates(idx));
 }
 
 async function mineEntryAtIndex(entryIndex, slotIndex) {
@@ -1836,69 +1861,75 @@ function createGlossarySection(dictName, contents, isFirst, entryIdx) {
     
     const dictWrapper = document.createElement('div');
     dictWrapper.setAttribute('data-dictionary', dictName);
-    
-    const dictStyle = window.dictionaryStyles?.[dictName] ?? '';
-    dictWrapper.appendChild(el('style', {
-        textContent: `
-            :where(div)[data-dictionary="${dictName}"] {
-                @media (prefers-color-scheme: light) { color: #000; }
-                @media (prefers-color-scheme: dark) { color: #fff; }
-                ${dictStyle}
-            }
-        `.trim()
-    }));
-    
-    const termTags = [...new Set(parseTags(contents[0]?.termTags))];
-    const renderContent = (parent, content) => {
-        try {
-            renderStructuredContent(parent, JSON.parse(content), null, dictName);
-        } catch {
-            renderStructuredContent(parent, content, null, dictName);
-        }
-    };
-    
-    const termTagsRow = createGlossaryTags(termTags);
-    if (termTagsRow) {
-        dictWrapper.appendChild(termTagsRow);
-    }
-    
-    if (contents.length > 1) {
-        const ol = el('ol');
-        let prevTags = null;
-        contents.forEach((item) => {
-            const li = el('li');
-            const parsedTags = parseTags(item.definitionTags).filter(tag => !NUMERIC_TAG.test(tag));
-            const posTags = [...new Set(parsedTags.filter(isPartOfSpeech))].sort();
-            const currentTags = JSON.stringify(posTags);
-            const filteredTags = parsedTags.filter(tag => !isPartOfSpeech(tag) || !(prevTags !== null && prevTags === currentTags));
-            const tags = createGlossaryTags(filteredTags);
-            if (tags) {
-                li.appendChild(tags);
-            }
-            const content = el('div', { className: 'glossary-content' });
-            renderContent(content, item.content);
-            li.appendChild(content);
-            ol.appendChild(li);
-            prevTags = currentTags;
-        });
-        dictWrapper.appendChild(ol);
-    } else {
-        contents.forEach((item) => {
-            const wrapper = el('div');
-            const tags = createGlossaryTags(parseTags(item.definitionTags).filter(tag => !NUMERIC_TAG.test(tag)));
-            if (tags) {
-                wrapper.appendChild(tags);
-            }
-            const content = el('div', { className: 'glossary-content' });
-            renderContent(content, item.content);
-            wrapper.appendChild(content);
-            dictWrapper.appendChild(wrapper);
-        });
-    }
-    
+    ensureHeadDictStyle(dictName, window.dictionaryStyles?.[dictName] ?? '');
     details.appendChild(dictWrapper);
-    if (window.hoshiContentLanguage === 'en') {
-        enhanceEnglishSensePicker(details, summary, dictWrapper, dictName, entryIdx);
+
+    let materialized = false;
+    const materialize = () => {
+        if (materialized) return;
+        materialized = true;
+        const termTags = [...new Set(parseTags(contents[0]?.termTags))];
+        const renderContent = (parent, content) => {
+            try {
+                renderStructuredContent(parent, JSON.parse(content), null, dictName);
+            } catch {
+                renderStructuredContent(parent, content, null, dictName);
+            }
+        };
+
+        const termTagsRow = createGlossaryTags(termTags);
+        if (termTagsRow) {
+            dictWrapper.appendChild(termTagsRow);
+        }
+
+        if (contents.length > 1) {
+            const ol = el('ol');
+            let prevTags = null;
+            contents.forEach((item) => {
+                const li = el('li');
+                const parsedTags = parseTags(item.definitionTags).filter(tag => !NUMERIC_TAG.test(tag));
+                const posTags = [...new Set(parsedTags.filter(isPartOfSpeech))].sort();
+                const currentTags = JSON.stringify(posTags);
+                const filteredTags = parsedTags.filter(tag => !isPartOfSpeech(tag) || !(prevTags !== null && prevTags === currentTags));
+                const tags = createGlossaryTags(filteredTags);
+                if (tags) {
+                    li.appendChild(tags);
+                }
+                const content = el('div', { className: 'glossary-content' });
+                renderContent(content, item.content);
+                li.appendChild(content);
+                ol.appendChild(li);
+                prevTags = currentTags;
+            });
+            dictWrapper.appendChild(ol);
+        } else {
+            contents.forEach((item) => {
+                const wrapper = el('div');
+                const tags = createGlossaryTags(parseTags(item.definitionTags).filter(tag => !NUMERIC_TAG.test(tag)));
+                if (tags) {
+                    wrapper.appendChild(tags);
+                }
+                const content = el('div', { className: 'glossary-content' });
+                renderContent(content, item.content);
+                wrapper.appendChild(content);
+                dictWrapper.appendChild(wrapper);
+            });
+        }
+
+        if (window.hoshiContentLanguage === 'en') {
+            enhanceEnglishSensePicker(details, summary, dictWrapper, dictName, entryIdx);
+        }
+        scheduleMasonry();
+    };
+
+    details.addEventListener('toggle', () => {
+        if (details.open) {
+            materialize();
+        }
+    });
+
+    if (details.open) {
+        materialize();
     }
     return details;
 }
@@ -1932,9 +1963,23 @@ function serializeSelectedSenseHtml(senseNode, dictName) {
     clone.classList.remove('bd-sense-item', 'bd-sense-selected', 'bd-sense-flash');
     const styleText = window.dictionaryStyles?.[dictName] ?? '';
     const styleTag = styleText
-        ? `<style>:where(div)[data-dictionary="${dictName.replace(/"/g, '\\"')}"] { ${styleText} }</style>`
+        ? `<style>:where(div)[data-dictionary="${escapeCssAttr(dictName)}"] { ${styleText} }</style>`
         : '';
-    return `<div class="yomitan-glossary"><div data-dictionary="${dictName.replace(/"/g, '&quot;')}">${styleTag}${clone.innerHTML}</div></div>`;
+    return `<div class="yomitan-glossary"><div data-dictionary="${escapeHtmlAttr(dictName)}">${styleTag}${clone.innerHTML}</div></div>`;
+}
+
+function extractSensePreview(node) {
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT, {
+        acceptNode: (n) => n.parentElement?.closest?.('.bd-sense-pick')
+            ? NodeFilter.FILTER_REJECT
+            : NodeFilter.FILTER_ACCEPT,
+    });
+    let text = '';
+    let cur;
+    while ((cur = walker.nextNode()) && text.length < 200) {
+        text += cur.textContent;
+    }
+    return text.replace(/\s+/g, ' ').trim().slice(0, 140);
 }
 
 function openSenseDirectoryOverlay(dictName, details, senseNodes) {
@@ -1950,9 +1995,7 @@ function openSenseDirectoryOverlay(dictName, details, senseNodes) {
 
     const list = el('div', { className: 'bd-sense-dir-list' });
     const items = senseNodes.map((node, index) => {
-        const clone = node.cloneNode(true);
-        clone.querySelectorAll('.bd-sense-pick').forEach((b) => b.remove());
-        const preview = (clone.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+        const preview = extractSensePreview(node);
         return { index, node, preview, lower: preview.toLowerCase() };
     });
 
@@ -2051,20 +2094,31 @@ const forwardStack = [];
 
 async function lookupRedirect(query, scrollTop = 0) {
     let resume;
-    renderPause = new Promise(r => resume = r);
-    const { count, entries } = await webkit.messageHandlers.lookupRedirect.postMessage(query);
-    resume();
-    if (count) {
-        redirect(count, scrollTop, entries);
+    const pause = new Promise(r => resume = r);
+    renderPause = pause;
+    try {
+        const result = await webkit.messageHandlers.lookupRedirect.postMessage(query);
+        const { count, entries, styles } = result || { count: 0, entries: [], styles: {} };
+        if (count) {
+            redirect(count, scrollTop, entries, styles);
+        }
+        return entries?.[0];
+    } finally {
+        resume();
+        if (renderPause === pause) {
+            renderPause = null;
+        }
     }
-    return entries[0];
 }
 
-function redirect(count, scrollTop = 0, entries) {
+function redirect(count, scrollTop = 0, entries, styles) {
     backStack.push(snapshot());
     forwardStack.length = 0;
+    window.__entries = entries;
     window.lookupEntries = entries;
     window.entryCount = count;
+    window.dictionaryStyles = { ...(window.dictionaryStyles || {}), ...(styles || {}) };
+    window.syncDictionaryStyles?.(styles);
     audioUrls = {};
     audioLists = {};
     selectedDictionaries = {};
@@ -2130,7 +2184,10 @@ function buildKanjiEntry(data) {
 function redirectKanji(data) {
     backStack.push(snapshot());
     forwardStack.length = 0;
+    renderGeneration++;
+    parent.postMessage({ hoshi: 'dupecheck-reset' }, '*');
     navigationIndex = null;
+    window.__entries = [];
     window.lookupEntries = undefined;
     window.entryCount = 0;
     audioUrls = {};
@@ -2158,24 +2215,44 @@ function snapshot() {
         nodes: [...container.childNodes],
         scrollTop: container.scrollTop,
         navigationIndex,
+        rawEntries: window.__entries,
         lookupEntries: window.lookupEntries,
         entryCount: window.entryCount,
+        dictionaryStyles: { ...(window.dictionaryStyles || {}) },
+        selectedDictionaries: { ...selectedDictionaries },
         selectedSenses: { ...(window.belldandySelectedSenses || {}) },
     };
 }
 
 function restore(s) {
+    renderGeneration++;
+    parent.postMessage({ hoshi: 'dupecheck-reset' }, '*');
     const container = document.getElementById('entries-container');
     navigationIndex = s.navigationIndex;
     container.replaceChildren(...s.nodes);
     refreshPopupLabels();
+    window.__entries = s.rawEntries ?? s.lookupEntries ?? [];
     window.lookupEntries = s.lookupEntries;
     window.entryCount = s.entryCount;
+    window.dictionaryStyles = { ...(s.dictionaryStyles || {}) };
+    window.syncDictionaryStyles?.(window.dictionaryStyles);
     audioUrls = {};
     audioLists = {};
-    selectedDictionaries = {};
+    selectedDictionaries = { ...(s.selectedDictionaries || {}) };
     window.belldandySelectedSenses = { ...(s.selectedSenses || {}) };
     document.getElementById('bd-sense-dir-overlay')?.remove();
+    const trailing = container.querySelectorAll('.entry[data-entry-index]:not([data-complete="1"])');
+    trailing.forEach((node) => {
+        if (node.previousElementSibling?.tagName === 'HR') {
+            node.previousElementSibling.remove();
+        }
+        node.remove();
+    });
+    const renderedEntries = container.querySelectorAll('.entry[data-entry-index]').length;
+    if (window.entryCount > renderedEntries) {
+        window.renderPopup(renderedEntries);
+    }
+    recheckDuplicates();
     requestAnimationFrame(reportButtonRects);
     requestAnimationFrame(() => {
         container.scrollTop = s.scrollTop;
@@ -2201,21 +2278,33 @@ function layoutMasonry() {
     if (!window.twoColumnLayout || HAS_NATIVE_MASONRY) {
         return;
     }
-    document.querySelectorAll('#entries-container .glossary-sections:not(.single-section)').forEach(section => {
+    const sections = [...document.querySelectorAll('#entries-container .glossary-sections:not(.single-section)')];
+    // Phase 1: measure section widths and apply uniform column widths
+    const layouts = sections.map(section => {
         const columnWidth = (section.clientWidth - MASONRY_GAP) / 2;
+        const items = [...section.children];
+        for (const item of items) {
+            item.style.width = `${columnWidth}px`;
+        }
+        return { section, columnWidth, items };
+    });
+    // Phase 2: batch-read all item heights without intervening writes
+    for (const entry of layouts) {
+        entry.heights = entry.items.map(item => item.offsetHeight);
+    }
+    // Phase 3: batch-apply transforms and container heights
+    for (const { section, columnWidth, items, heights } of layouts) {
         const columnHeights = [0, 0];
-        [...section.children].forEach(item => {
+        items.forEach((item, idx) => {
             const column = columnHeights[0] <= columnHeights[1] ? 0 : 1;
             const x = column * (columnWidth + MASONRY_GAP);
             const y = columnHeights[column];
-            item.style.width = `${columnWidth}px`;
             item.style.transform = `translate(${x}px, ${y}px)`;
             item.style.visibility = 'visible';
-            columnHeights[column] += item.offsetHeight + MASONRY_GAP;
+            columnHeights[column] += heights[idx] + MASONRY_GAP;
         });
-        
         section.style.height = `${Math.max(columnHeights[0], columnHeights[1]) - MASONRY_GAP}px`;
-    });
+    }
 }
 
 function scheduleMasonry() {
@@ -2248,18 +2337,20 @@ document.addEventListener('toggle', () => requestAnimationFrame(reportButtonRect
 let renderGeneration = 0;
 let renderPause = null;
 
-window.renderPopup = function() {
-    navigationIndex = null;
+window.renderPopup = function(startIndex = 0) {
+    if (startIndex === 0) {
+        navigationIndex = null;
+        parent.postMessage({ hoshi: 'dupecheck-reset' }, '*');
+    }
     const container = document.getElementById('entries-container');
     const generation = ++renderGeneration;
-    parent.postMessage({ hoshi: 'dupecheck-reset' }, '*');
     if (!window.entryCount) {
         return;
     }
 
     (async () => {
         let frameStart = performance.now();
-        for (let idx = 0; idx < window.entryCount; idx++) {
+        for (let idx = startIndex; idx < window.entryCount; idx++) {
             await renderPause;
             if (generation !== renderGeneration) {
                 return;
@@ -2305,23 +2396,29 @@ window.renderPopup = function() {
             const glossarySections = el('div', { className: 'glossary-sections' });
             entryDiv.appendChild(glossarySections);
             
-            const grouped = {};
+            const grouped = new Map();
             entry.glossaries.forEach(g => {
-                (grouped[g.dictionary] ??= []).push({
+                let list = grouped.get(g.dictionary);
+                if (!list) {
+                    list = [];
+                    grouped.set(g.dictionary, list);
+                }
+                list.push({
                     content: g.content,
                     definitionTags: g.definitionTags,
                     termTags: g.termTags
                 });
             });
             
-            const dictNames = Object.keys(grouped);
+            const dictNames = [...grouped.keys()];
             glossarySections.classList.toggle('single-section', dictNames.length === 1);
             for (let dictIdx = 0; dictIdx < dictNames.length; dictIdx++) {
                 await renderPause;
                 if (generation !== renderGeneration) {
                     return;
                 }
-                glossarySections.appendChild(createGlossarySection(dictNames[dictIdx], grouped[dictNames[dictIdx]], dictIdx === 0, idx));
+                const dictName = dictNames[dictIdx];
+                glossarySections.appendChild(createGlossarySection(dictName, grouped.get(dictName), dictIdx === 0, idx));
                 if (performance.now() - frameStart > 8) {
                     scheduleMasonry();
                     await new Promise(r => requestAnimationFrame(r));
@@ -2332,22 +2429,13 @@ window.renderPopup = function() {
                 }
             }
             observeMasonry(glossarySections);
+            entryDiv.dataset.complete = '1';
             if (navigationIndex === idx) {
                 requestAnimationFrame(() => {
                     if (generation === renderGeneration && navigationIndex === idx) focusEntry();
                 });
             }
         }
-
-        container.querySelectorAll('.glossary-content ruby').forEach(ruby => {
-            ruby.childNodes.forEach(node => {
-                if (node.nodeType === Node.TEXT_NODE && node.textContent.trim()) {
-                    const span = document.createElement('span');
-                    span.textContent = node.textContent;
-                    node.replaceWith(span);
-                }
-            });
-        });
     })();
     
     if (window.twoColumnLayout && !document.getElementById('popup-two-column-layout')) {

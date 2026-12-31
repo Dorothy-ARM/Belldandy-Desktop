@@ -129,7 +129,13 @@ window.hoshiSelection = {
         const root = rootNode || document.body;
         
         return document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-            acceptNode: (n) => this.isFurigana(n) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+            acceptNode: (n) => {
+                if (this.isFurigana(n)) return NodeFilter.FILTER_REJECT;
+                if (n.parentElement?.closest?.('.bd-sense-pick, .bd-sense-dir-btn, #bd-sense-dir-overlay')) {
+                    return NodeFilter.FILTER_REJECT;
+                }
+                return NodeFilter.FILTER_ACCEPT;
+            }
         });
     },
     

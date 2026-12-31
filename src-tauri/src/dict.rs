@@ -270,12 +270,14 @@ struct Engine {
     profile: Profile,
     lookup: OwnedLookup,
     styles: HashMap<String, String>,
+    term_categories: Vec<(String, DictionaryCategory)>,
     config_modified: Option<SystemTime>,
 }
 
 impl Engine {
     fn build(app: &AppHandle, profile: Profile, config: &DictConfig, config_modified: Option<SystemTime>) -> Self {
         let mut query = Query::new();
+        let mut term_categories = Vec::new();
         for kind in DictionaryType::all() {
             for entry in entries_for(config, kind) {
                 if !entry.is_enabled {
@@ -284,6 +286,7 @@ impl Engine {
                 let path = dictionary_path(app, kind, &entry.file_name);
                 match kind {
                     DictionaryType::Term => {
+                        term_categories.push((title_for_entry(app, DictionaryType::Term, entry), entry.category));
                         let _ = query.add_term_dict(path);
                     }
                     DictionaryType::Frequency => {
@@ -313,6 +316,7 @@ impl Engine {
             profile,
             lookup: OwnedLookup::new_with_language(query, profile.id()).expect("supported language"),
             styles,
+            term_categories,
             config_modified,
         }
     }
@@ -333,7 +337,8 @@ impl LookupState {
         let profiles = app.state::<Profiles>();
         let profile = profiles.current();
         let config_modified = fs::metadata(profile.dict_config(&profiles.root))
-            .and_then(|metadata| metadata.modified()).ok();
+            .and_then(|metadata| metadata.modified())
+            .ok();
         if guard
             .as_ref()
             .is_some_and(|engine| engine.profile != profile || engine.config_modified != config_modified)
@@ -343,6 +348,27 @@ impl LookupState {
         use_engine(
             guard.get_or_insert_with(|| Engine::build(app, profile, &load_config(app, profile), config_modified)),
         )
+    }
+
+    fn term_categories_for(&self, app: &AppHandle, profile: Profile) -> Option<Vec<(String, DictionaryCategory)>> {
+        let mut guard = self.0.lock().unwrap();
+        let profiles = app.state::<Profiles>();
+        if profiles.current() != profile {
+            return None;
+        }
+        let config_modified = fs::metadata(profile.dict_config(&profiles.root))
+            .and_then(|metadata| metadata.modified())
+            .ok();
+        if guard
+            .as_ref()
+            .is_some_and(|engine| engine.profile != profile || engine.config_modified != config_modified)
+        {
+            *guard = None;
+        }
+        let engine = guard.get_or_insert_with(|| {
+            Engine::build(app, profile, &load_config(app, profile), config_modified)
+        });
+        Some(engine.term_categories.clone())
     }
 }
 
@@ -585,6 +611,22 @@ impl From<HachidoriResult> for Entry {
     }
 }
 
+fn filter_styles_for_entries(
+    entries: &[Entry],
+    styles: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    if entries.is_empty() || styles.is_empty() {
+        return HashMap::new();
+    }
+    let used: HashSet<&str> = entries
+        .iter()
+        .flat_map(|entry| entry.glossaries.iter().map(|g| g.dictionary.as_str()))
+        .collect();
+    used.into_iter()
+        .filter_map(|dict| styles.get(dict).map(|css| (dict.to_string(), css.clone())))
+        .collect()
+}
+
 fn lookup_hachidori(
     hachidori: &Hachidori,
     text: &str,
@@ -611,11 +653,10 @@ fn lookup_hachidori(
         },
     });
     let results: Vec<HachidoriResult> = hachidori.fetch(request, "results").unwrap_or_default();
+    let entries: Vec<Entry> = results.into_iter().map(Entry::from).collect();
+    let styles = filter_styles_for_entries(&entries, &hachidori.styles());
 
-    LookupResponse {
-        entries: results.into_iter().map(Entry::from).collect(),
-        styles: hachidori.styles(),
-    }
+    LookupResponse { entries, styles }
 }
 
 #[derive(Deserialize)]
@@ -649,7 +690,6 @@ pub fn lookup(
     }
 
     state.with_engine(&app, |engine| {
-        let styles = engine.styles.clone();
         let mut entries = Vec::new();
         let frequency_order = match frequency_sort_order {
             FrequencySortOrder::Auto => LookupFrequencyOrder::Auto,
@@ -671,7 +711,10 @@ pub fn lookup(
             .lookup
             .run_with_options(&text, max_results, scan_length, &options)
         else {
-            return LookupResponse { entries, styles };
+            return LookupResponse {
+                entries,
+                styles: HashMap::new(),
+            };
         };
         for result in results.results() {
             let term = result.term();
@@ -696,6 +739,7 @@ pub fn lookup(
                 rules,
             });
         }
+        let styles = filter_styles_for_entries(&entries, &engine.styles);
         LookupResponse { entries, styles }
     })
 }
@@ -776,9 +820,16 @@ pub(crate) fn term_dict_categories(app: &AppHandle, profile: Profile) -> Vec<(St
             })
             .collect();
     }
+    if let Some(categories) = app
+        .state::<LookupState>()
+        .term_categories_for(app, profile)
+    {
+        return categories;
+    }
     let config = load_config(app, profile);
     entries_for(&config, DictionaryType::Term)
         .iter()
+        .filter(|entry| entry.is_enabled)
         .map(|entry| {
             (
                 title_for_entry(app, DictionaryType::Term, entry),
@@ -1569,4 +1620,31 @@ fn profiles_share_files_but_isolate_settings() {
     assert!(en.term_dictionaries[0].is_enabled && !en.term_dictionaries[1].is_enabled);
     assert_eq!(read_json::<Vec<String>>(&root.0.join("Dictionaries/collapsed.json")).unwrap(),["A"]);
     assert_eq!(read_json::<Vec<String>>(&root.0.join("Profiles/en/collapsed.json")).unwrap(),["B"]);
+}
+
+#[test]
+fn filter_styles_returns_only_matched_dictionaries() {
+    let mut styles = HashMap::new();
+    styles.insert("DictA".to_string(), ".a { color: red; }".to_string());
+    styles.insert("DictB".to_string(), ".b { color: blue; }".to_string());
+    styles.insert("DictC".to_string(), ".c { color: green; }".to_string());
+    assert!(filter_styles_for_entries(&[], &styles).is_empty());
+    let entries = vec![Entry {
+        expression: "test".to_string(),
+        reading: String::new(),
+        matched: "test".to_string(),
+        deinflection_trace: Vec::new(),
+        glossaries: vec![Glossary {
+            dictionary: "DictB".to_string(),
+            content: "def".to_string(),
+            definition_tags: String::new(),
+            term_tags: String::new(),
+        }],
+        frequencies: Vec::new(),
+        pitches: Vec::new(),
+        rules: Vec::new(),
+    }];
+    let filtered = filter_styles_for_entries(&entries, &styles);
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered.get("DictB").map(String::as_str), Some(".b { color: blue; }"));
 }

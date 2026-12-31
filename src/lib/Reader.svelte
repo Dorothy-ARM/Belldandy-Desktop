@@ -604,10 +604,12 @@
   ) {
     hider.cancel();
     const seq = ++lookupSeq;
-    const response = await lookup(text);
+    const [response, anki] = await Promise.all([
+      lookup(text),
+      invoke<PopupAnkiConfig>("anki_config", { profile: contentLanguage }),
+    ]);
     if (seq !== lookupSeq || !response.entries.length) return;
-    popupAnki = await invoke<PopupAnkiConfig>("anki_config", { profile: contentLanguage });
-    if (seq !== lookupSeq) return;
+    popupAnki = anki;
     let placement = popups[0]?.placement ?? { left: 0, top: 0, width: 0, height: 0 };
     let anchor = popups[0]?.anchor ?? null;
     let anchorVertical = popups[0]?.anchorVertical ?? vertical;
@@ -663,10 +665,12 @@
   ): Promise<number | null> {
     hider.cancel();
     const seq = ++lookupSeq;
-    const response = await lookup(text);
+    const [response, anki] = await Promise.all([
+      lookup(text),
+      invoke<PopupAnkiConfig>("anki_config", { profile: contentLanguage }),
+    ]);
     if (seq !== lookupSeq || !response.entries.length) return null;
-    popupAnki = await invoke<PopupAnkiConfig>("anki_config", { profile: contentLanguage });
-    if (seq !== lookupSeq) return null;
+    popupAnki = anki;
     const base = popups[index].placement;
     const screenRect = rect
       ? { x: base.left + rect.x, y: base.top + rect.y, width: rect.width, height: rect.height }

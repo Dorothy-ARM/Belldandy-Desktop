@@ -278,14 +278,17 @@
       window.compactGlossariesAnki = false;
       window.customCSS = "";
       window.swipeThreshold = 0;
+      window.__hasButtonRectsConsumer = false;
 
       let currentWordAudio = null;
       let bridgeSeq = 0;
+      let showSeq = 0;
+      let navSeq = 0;
       const pendingReplies = {};
       function bridgeCall(channel, payload) {
         return new Promise((resolve, reject) => {
           const id = ++bridgeSeq;
-          pendingReplies[id] = { resolve, reject };
+          pendingReplies[id] = { resolve, reject, channel, showSeq };
           parent.postMessage({ hoshi: channel, id, ...payload }, "*");
         });
       }
@@ -311,6 +314,7 @@
       }
       function goBack() {
         if (!backCount) return;
+        navSeq++;
         backCount--;
         forwardCount++;
         window.navigateBack();
@@ -318,13 +322,18 @@
       }
       function goForward() {
         if (!forwardCount) return;
+        navSeq++;
         forwardCount--;
         backCount++;
         window.navigateForward();
         refreshNav();
       }
       async function redirectWithHistory(query) {
+        const seq = ++navSeq;
         const result = await redirectLookup(query);
+        if (seq !== navSeq) {
+          return { count: 0, entries: [], styles: {} };
+        }
         if (result.count > 0) {
           backCount++;
           forwardCount = 0;
@@ -333,9 +342,12 @@
         return result;
       }
       async function kanjiRedirectWithHistory(character) {
+        const seq = ++navSeq;
         const data = await bridgeCall("popup-kanji", { character });
+        if (seq !== navSeq) return null;
         if (data) {
           await document.fonts.load('120px "KanjiStrokeOrders_v4.005"', character).catch(() => {});
+          if (seq !== navSeq) return null;
           backCount++;
           forwardCount = 0;
           refreshNav();
@@ -384,14 +396,9 @@
         "plus-diamond": `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><mask id="m"><path d="M2.7 10.3a2.41 2.41 0 0 0 0 3.41l7.59 7.59a2.41 2.41 0 0 0 3.41 0l7.59-7.59a2.41 2.41 0 0 0 0-3.41L13.7 2.71a2.41 2.41 0 0 0-3.41 0z" fill="white" stroke="white" stroke-width="2"/><path d="M8 12h8M12 8v8" stroke="black" stroke-width="2" stroke-linecap="round"/></mask><rect width="24" height="24" fill="black" mask="url(%23m)"/></svg>`,
       };
 
+      let lastMineIconsCss = "";
       function applyMineIcons(icons) {
-        let style = document.getElementById("mine-icon-style");
-        if (!style) {
-          style = document.createElement("style");
-          style.id = "mine-icon-style";
-          document.head.appendChild(style);
-        }
-        style.textContent = icons
+        const css = icons
           .map((name, i) => {
             const base = name.replace(/-small$/, "");
             const size = name.endsWith("-small") ? 13 : 17;
@@ -410,6 +417,15 @@
             ].join("\n");
           })
           .join("\n");
+        if (css === lastMineIconsCss) return;
+        lastMineIconsCss = css;
+        let style = document.getElementById("mine-icon-style");
+        if (!style) {
+          style = document.createElement("style");
+          style.id = "mine-icon-style";
+          document.head.appendChild(style);
+        }
+        style.textContent = css;
       }
 
       function applyAnkiConfig(anki) {
@@ -446,19 +462,26 @@
       }
 
       let popupFontStyle = null;
+      let lastPopupFontsCss = "";
       function applyPopupFonts(fonts) {
-        popupFontStyle?.remove();
-        popupFontStyle = null;
         const rules = fonts
           .map(
             (font) =>
               `@font-face { font-family: ${JSON.stringify(font.name)}; src: url(${JSON.stringify(font.url)}); }`,
           )
           .join("\n");
-        if (!rules) return;
-        popupFontStyle = document.createElement("style");
+        if (rules === lastPopupFontsCss) return;
+        lastPopupFontsCss = rules;
+        if (!rules) {
+          popupFontStyle?.remove();
+          popupFontStyle = null;
+          return;
+        }
+        if (!popupFontStyle) {
+          popupFontStyle = document.createElement("style");
+          document.head.appendChild(popupFontStyle);
+        }
         popupFontStyle.textContent = rules;
-        document.head.appendChild(popupFontStyle);
       }
 
       function applyPopupConfig(popup) {
@@ -480,6 +503,7 @@
         }
         readerHotkeys = popup.readerHotkeys;
         entryScrollModifier = popup.entryScrollModifier;
+        updateWheelListener?.();
         refreshNav();
       }
 
@@ -514,10 +538,21 @@
       }
 
       function showEntries(entries, styles, anki, dict, popup) {
+        showSeq++;
+        navSeq++;
+        for (const [id, pending] of Object.entries(pendingReplies)) {
+          if (pending.channel === "popup-redirect" || pending.channel === "popup-kanji") {
+            delete pendingReplies[id];
+            pending.resolve(pending.channel === "popup-redirect" ? { count: 0, entries: [], styles: {} } : null);
+          }
+        }
+        if (typeof renderPause !== "undefined") renderPause = null;
         applyAnkiConfig(anki);
         applyDictConfig(dict);
         applyPopupConfig(popup);
-        window.dictionaryStyles = styles;
+        document.body.classList.toggle("two-column", Boolean(window.twoColumnLayout));
+        window.dictionaryStyles = { ...(styles || {}) };
+        window.syncDictionaryStyles?.(window.dictionaryStyles);
         window.__entries = entries;
         window.lookupEntries = undefined;
         window.entryCount = window.__entries.length;
@@ -613,13 +648,13 @@
         } else if (m?.hoshi === "search-text") {
           applySearchText(m.text, m.size);
         } else if (m?.hoshi === "redirect-result") {
-          if (m.count) {
-            window.__entries = m.entries;
-            window.dictionaryStyles = m.styles;
-          }
           const reply = pendingReplies[m.id];
           delete pendingReplies[m.id];
-          if (reply) reply.resolve({ count: m.count, entries: m.entries });
+          if (!reply || reply.showSeq !== showSeq || m.stale || m.error) {
+            reply?.resolve({ count: 0, entries: [], styles: {} });
+            return;
+          }
+          reply.resolve({ count: m.count, entries: m.entries, styles: m.styles });
         } else if (
           m?.hoshi === "mine-result" ||
           m?.hoshi === "dupecheck-result" ||
@@ -668,7 +703,10 @@
         const span = target?.closest?.("#search-text > span");
         if (!span) {
           scannedSearchTextIndex = null;
-          window.hoshiSelection?.selectText(x, y, window.scanLength, true);
+          const maxScan = window.hoshiContentLanguage === "en"
+            ? Math.max(window.scanLength || 16, 48)
+            : window.scanLength;
+          window.hoshiSelection?.selectText(x, y, maxScan, true);
           return;
         }
         if (span.dataset.index === scannedSearchTextIndex) return;
@@ -778,39 +816,46 @@
       let swipeDeltaX = 0;
       let swipeIdleTimer = 0;
       let swipeLocked = false;
-      document.addEventListener(
-        "wheel",
-        (e) => {
-          if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) {
-            if (!e.deltaY || !e.target.closest?.("#entries-container")) return;
-            if (!entryScrollModifier || !e.getModifierState(entryScrollModifier) || !window.entryCount) {
-              navigationIndex = null;
-              return;
-            }
-            e.preventDefault();
-            const direction = Math.sign(e.deltaY);
-            const momentum = e.deltaMode === 0 && direction === entryWheelDirection && e.timeStamp - lastEntryWheel < 80;
-            lastEntryWheel = e.timeStamp;
-            entryWheelDirection = direction;
-            if (!momentum) moveEntry(direction);
+      let wheelPassiveState = null;
+      function onPopupWheel(e) {
+        if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) {
+          if (!e.deltaY || !e.target.closest?.("#entries-container")) return;
+          if (!entryScrollModifier || !e.getModifierState(entryScrollModifier) || !window.entryCount) {
+            navigationIndex = null;
             return;
           }
-          clearTimeout(swipeIdleTimer);
-          swipeIdleTimer = setTimeout(() => {
-            swipeDeltaX = 0;
-            swipeLocked = false;
-          }, 200);
-          if (swipeLocked) return;
-          swipeDeltaX += e.deltaX;
-          if (Math.abs(swipeDeltaX) < 90) return;
-          const back = swipeDeltaX < 0;
+          e.preventDefault();
+          const direction = Math.sign(e.deltaY);
+          const momentum = e.deltaMode === 0 && direction === entryWheelDirection && e.timeStamp - lastEntryWheel < 80;
+          lastEntryWheel = e.timeStamp;
+          entryWheelDirection = direction;
+          if (!momentum) moveEntry(direction);
+          return;
+        }
+        clearTimeout(swipeIdleTimer);
+        swipeIdleTimer = setTimeout(() => {
           swipeDeltaX = 0;
-          swipeLocked = true;
-          if (back) goBack();
-          else goForward();
-        },
-        { passive: false, capture: true },
-      );
+          swipeLocked = false;
+        }, 200);
+        if (swipeLocked) return;
+        swipeDeltaX += e.deltaX;
+        if (Math.abs(swipeDeltaX) < 90) return;
+        const back = swipeDeltaX < 0;
+        swipeDeltaX = 0;
+        swipeLocked = true;
+        if (back) goBack();
+        else goForward();
+      }
+      function updateWheelListener() {
+        const passive = !entryScrollModifier;
+        if (wheelPassiveState === passive) return;
+        if (wheelPassiveState !== null) {
+          document.removeEventListener("wheel", onPopupWheel, { capture: true });
+        }
+        wheelPassiveState = passive;
+        document.addEventListener("wheel", onPopupWheel, { passive, capture: true });
+      }
+      updateWheelListener();
       document.addEventListener("contextmenu", (e) => e.preventDefault());
 
       document.addEventListener("contextmenu", async (e) => {
