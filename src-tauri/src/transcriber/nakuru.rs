@@ -247,7 +247,9 @@ async fn install_into(
     Ok(root)
 }
 
+#[derive(Clone)]
 pub struct Audio {
+    pub end: f64,
     path: PathBuf,
     mime: &'static str,
     pub duration: f64,
@@ -259,6 +261,7 @@ pub fn prepare(path: &str) -> Result<Audio, String> {
     let duration = with_media_foundation(|| MonoReader::duration(&path, mime))
         .map_err(|error| error.to_string())?;
     Ok(Audio {
+        end: 0.0,
         path,
         mime,
         duration,
@@ -424,13 +427,21 @@ fn run(
     if cancel.is_cancelled() {
         return Ok(());
     }
+    let end = if audio.end > 0.0 {
+        audio.end.min(audio.duration)
+    } else {
+        audio.duration
+    };
+    let count = (end * MonoReader::RATE as f64).round() as usize;
+    let offset = ((from * MonoReader::RATE as f64).round() as usize).min(count);
+    let from = offset as f64 / MonoReader::RATE as f64;
+    if offset >= count {
+        return Ok(());
+    }
     let recognizer = unsafe { create(pack.as_ptr(), performance) };
     if recognizer.is_null() {
         return Err(failure());
     }
-    let count = (audio.duration * MonoReader::RATE as f64).round() as usize;
-    let offset = ((from * MonoReader::RATE as f64).round() as usize).min(count);
-    let from = offset as f64 / MonoReader::RATE as f64;
     let (sender, blocks) = sync_channel(120);
     let (path, mime) = (audio.path.clone(), audio.mime);
     std::thread::spawn(move || {
@@ -478,7 +489,7 @@ fn run(
         return Err(error);
     }
     if result == NAKURU_FINISHED {
-        events.send(Event::Tokens(Vec::new(), audio.duration)).ok();
+        events.send(Event::Tokens(Vec::new(), end)).ok();
     } else if !job.cancel.is_cancelled() {
         return Err("Nakuru stopped before transcription finished".into());
     }

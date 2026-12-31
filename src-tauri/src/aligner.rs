@@ -512,7 +512,6 @@ struct Gap<'a> {
     chapter: &'a Chapter,
     previous: &'a SasayakiMatch,
     next: &'a SasayakiMatch,
-    #[cfg(target_os = "macos")]
     after: Option<&'a SasayakiMatch>,
 }
 
@@ -533,7 +532,6 @@ fn gaps<'a>(source: &'a Source, matches: &'a [SasayakiMatch]) -> Vec<Gap<'a>> {
                     chapter,
                     previous,
                     next,
-                    #[cfg(target_os = "macos")]
                     after: group.get(i + 2).copied(),
                 });
             }
@@ -543,7 +541,6 @@ fn gaps<'a>(source: &'a Source, matches: &'a [SasayakiMatch]) -> Vec<Gap<'a>> {
     gaps
 }
 
-#[cfg(target_os = "macos")]
 pub fn rechecks(source: &Source, matches: &[SasayakiMatch]) -> Vec<(Range<f64>, Range<usize>)> {
     gaps(source, matches)
         .into_iter()
@@ -559,7 +556,6 @@ pub fn rechecks(source: &Source, matches: &[SasayakiMatch]) -> Vec<(Range<f64>, 
         .collect()
 }
 
-#[cfg(target_os = "macos")]
 pub fn exact_count(tokens: &[SasayakiToken], text: &[char]) -> usize {
     let speech = Speech::new(tokens);
     let mut counts = vec![0; speech.characters.len() + 1];

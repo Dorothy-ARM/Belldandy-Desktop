@@ -2,39 +2,87 @@ use std::ops::Range;
 use std::path::Path;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(target_os = "macos")]
 pub fn measure(path: &Path, duration: f64, cancel: &CancellationToken) -> Option<Vec<Range<f64>>> {
-    let mime = crate::sasayaki::audio_mime(path);
-    let mut levels = Vec::new();
-    let count = (duration * 100.0) as usize;
-    while levels.len() < count {
-        let start = levels.len() as f64 / 100.0;
-        if cancel.is_cancelled() {
-            return None;
-        }
-        let end = (start + 60.0_f64).min(duration);
-        let (samples, rate, channels) = crate::pcm::decode(path, start, end, mime)?;
-        if rate < 100 || channels == 0 || samples.is_empty() {
-            return None;
-        }
-        let frames = samples.len() / channels;
-        let windows = (frames * 100 / rate as usize).min(count - levels.len());
-        if windows == 0 {
-            break;
-        }
-        let rate = rate as usize;
-        for i in 0..windows {
-            let from = i * rate / 100;
-            let to = (i + 1) * rate / 100;
-            let power = samples[from * channels..to * channels]
-                .iter()
-                .step_by(channels)
-                .map(|&s| (s as f32 / 32768.0).powi(2))
-                .sum::<f32>()
-                / (to - from) as f32;
-            levels.push(10.0 * (power + 1e-12).log10());
-        }
+    use std::ffi::{CString, c_char};
+    use std::os::unix::ffi::OsStrExt;
+    use std::thread;
+
+    unsafe extern "C" {
+        fn hoshi_audio_levels(
+            path: *const c_char,
+            start: usize,
+            levels: *mut f32,
+            count: usize,
+            context: *const std::ffi::c_void,
+            cancelled: extern "C" fn(*const std::ffi::c_void) -> bool,
+        ) -> bool;
     }
-    Some(ranges(&levels))
+
+    extern "C" fn cancelled(context: *const std::ffi::c_void) -> bool {
+        unsafe { &*context.cast::<CancellationToken>() }.is_cancelled()
+    }
+
+    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let path = path.as_c_str();
+    let mut levels = vec![0.0; (duration * 100.0) as usize];
+    let workers = thread::available_parallelism().map_or(1, usize::from);
+    let size = levels.len().div_ceil(workers).max(1);
+    thread::scope(|scope| {
+        let jobs: Vec<_> = levels
+            .chunks_mut(size)
+            .enumerate()
+            .map(|(index, chunk)| {
+                scope.spawn(move || unsafe {
+                    hoshi_audio_levels(
+                        path.as_ptr(),
+                        index * size,
+                        chunk.as_mut_ptr(),
+                        chunk.len(),
+                        std::ptr::from_ref(cancel).cast(),
+                        cancelled,
+                    )
+                })
+            })
+            .collect();
+        jobs.into_iter().all(|job| job.join().unwrap())
+    })
+    .then(|| ranges(&levels))
+}
+
+#[cfg(windows)]
+pub fn measure(path: &Path, duration: f64, cancel: &CancellationToken) -> Option<Vec<Range<f64>>> {
+    use std::thread;
+
+    use crate::pcm::{measure_levels, with_media_foundation};
+
+    let mime = crate::sasayaki::audio_mime(path);
+    let mut levels = vec![0.0_f32; (duration * 100.0) as usize];
+    if levels.is_empty() {
+        return Some(Vec::new());
+    }
+
+    // Cap parallel Media Foundation readers to avoid disk contention while keeping
+    // COM + Media Foundation initialized on each worker thread.
+    let workers = thread::available_parallelism().map_or(1, usize::from).clamp(1, 4);
+    let size = levels.len().div_ceil(workers).max(1);
+    let ok = thread::scope(|scope| {
+        let jobs: Vec<_> = levels
+            .chunks_mut(size)
+            .enumerate()
+            .map(|(index, chunk)| {
+                scope.spawn(move || {
+                    with_media_foundation(|| {
+                        measure_levels(path, mime, index * size, chunk, || cancel.is_cancelled())
+                    })
+                    .unwrap_or(false)
+                })
+            })
+            .collect();
+        jobs.into_iter().all(|job| job.join().unwrap_or(false))
+    });
+
+    ok.then(|| ranges(&levels))
 }
 
 fn ranges(levels: &[f32]) -> Vec<Range<f64>> {

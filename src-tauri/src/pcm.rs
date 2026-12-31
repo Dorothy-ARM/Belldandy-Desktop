@@ -8,6 +8,147 @@ pub fn decode(path: &Path, start: f64, end: f64, mime: &str) -> Option<Pcm> {
 }
 
 #[cfg(windows)]
+pub fn measure_levels(
+    path: &Path,
+    mime: &str,
+    start_window: usize,
+    out: &mut [f32],
+    cancelled: impl Fn() -> bool,
+) -> windows::core::Result<bool> {
+    use windows::Win32::Media::MediaFoundation::*;
+    use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+    use windows::core::GUID;
+
+    if out.is_empty() {
+        return Ok(true);
+    }
+
+    unsafe {
+        let reader = open_reader(path, mime, false)?;
+        let stream_index = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+        let format = reader.GetCurrentMediaType(stream_index)?;
+        let mut rate = format.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)? as usize;
+        let channels = format.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)? as usize;
+        if rate < 100 || channels == 0 {
+            return Ok(false);
+        }
+
+        let start_sec = start_window as f64 / 100.0;
+        reader.SetCurrentPosition(
+            &GUID::zeroed(),
+            &PROPVARIANT::from((start_sec * 1e7) as i64),
+        )?;
+
+        const SCALE_SQ: f64 = 32768.0 * 32768.0;
+        let mut rate_checked = false;
+        let mut frame_pos: Option<usize> = None;
+        let mut window_idx = 0usize;
+        let mut sum_sq = 0.0_f64;
+        let mut win_frames = 0usize;
+
+        while window_idx < out.len() {
+            if cancelled() {
+                return Ok(false);
+            }
+
+            let mut flags = 0;
+            let mut timestamp = 0;
+            let mut sample = None;
+            reader.ReadSample(
+                stream_index,
+                0,
+                None,
+                Some(&mut flags),
+                Some(&mut timestamp),
+                Some(&mut sample),
+            )?;
+
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                break;
+            }
+            let Some(sample) = sample else {
+                continue;
+            };
+
+            let buffer = sample.ConvertToContiguousBuffer()?;
+            let mut data = std::ptr::null_mut();
+            let mut len = 0;
+            buffer.Lock(&mut data, None, Some(&mut len))?;
+            let chunk = std::slice::from_raw_parts(data as *const i16, len as usize / 2);
+            let total_frames = chunk.len() / channels;
+
+            if !rate_checked
+                && total_frames > 0
+                && let Ok(duration) = sample.GetSampleDuration()
+                && duration > 0
+            {
+                rate = (total_frames as f64 * 1e7 / duration as f64).round() as usize;
+                rate_checked = true;
+            }
+
+            let mut cur_frame = match frame_pos {
+                Some(pos) => pos,
+                None => ((timestamp as f64 / 1e7) * rate as f64).round().max(0.0) as usize,
+            };
+
+            let target_start = start_window * rate / 100;
+            let mut i = 0usize;
+            if cur_frame < target_start {
+                let skip = (target_start - cur_frame).min(total_frames);
+                i += skip;
+                cur_frame += skip;
+            }
+
+            while i < total_frames && window_idx < out.len() {
+                let next_end = (start_window + window_idx + 1) * rate / 100;
+                let take = next_end.saturating_sub(cur_frame).min(total_frames - i);
+                let end_i = i + take;
+                let mut local_sum = 0.0_f64;
+                let mut idx = i * channels;
+                while idx < end_i * channels {
+                    let s = chunk[idx] as f64;
+                    local_sum += s * s;
+                    idx += channels;
+                }
+                sum_sq += local_sum;
+                win_frames += take;
+                i = end_i;
+                cur_frame += take;
+
+                if cur_frame >= next_end {
+                    let power = if win_frames > 0 {
+                        (sum_sq / (win_frames as f64 * SCALE_SQ)) as f32
+                    } else {
+                        0.0
+                    };
+                    out[window_idx] = 10.0 * (power + 1e-12).log10();
+                    window_idx += 1;
+                    sum_sq = 0.0;
+                    win_frames = 0;
+                }
+            }
+
+            frame_pos = Some(cur_frame);
+            buffer.Unlock()?;
+        }
+
+        while window_idx < out.len() {
+            let power = if win_frames > 0 {
+                (sum_sq / (win_frames as f64 * SCALE_SQ)) as f32
+            } else {
+                0.0
+            };
+            out[window_idx] = 10.0 * (power + 1e-12).log10();
+            window_idx += 1;
+            sum_sq = 0.0;
+            win_frames = 0;
+        }
+
+        Ok(true)
+    }
+}
+
+#[cfg(windows)]
 pub fn with_media_foundation<T>(
     read: impl FnOnce() -> windows::core::Result<T>,
 ) -> windows::core::Result<T> {

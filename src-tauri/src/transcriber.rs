@@ -40,7 +40,6 @@ pub enum Progress {
         duration: f64,
         remaining: Option<f64>,
     },
-    #[cfg(target_os = "macos")]
     Rechecking {
         done: usize,
         total: usize,
@@ -128,7 +127,6 @@ pub async fn sasayaki_transcribe(
     });
     if !transcript.is_complete() {
         let (sender, mut events) = mpsc::unbounded_channel();
-        #[cfg(target_os = "macos")]
         let audio = audio.clone();
         backend::start(
             &app,
@@ -233,53 +231,48 @@ pub async fn sasayaki_transcribe(
 
     let complete = transcript.is_complete();
     if complete {
-        #[cfg(target_os = "macos")]
-        let transcript = {
-            let mut transcript = transcript;
-            let gaps = aligner::rechecks(&source, &result.matches);
-            let total = gaps.len();
-            let unchecked: Vec<_> = gaps
-                .into_iter()
-                .filter(|(range, _)| {
-                    !transcript
-                        .rechecks()
-                        .any(|p| p.from == range.start && p.to == range.end)
-                })
-                .collect();
-            let started = Instant::now();
-            for (index, (range, text)) in unchecked.iter().enumerate() {
-                if cancel.is_cancelled() {
-                    break;
-                }
-                let left = unchecked.len() - index;
-                progress(Progress::Rechecking {
-                    done: total - left,
-                    total,
-                    remaining: (index > 0)
-                        .then(|| started.elapsed().as_secs_f64() / index as f64 * left as f64),
-                });
-                let heard = recheck(&app, audio.clone(), range, &cancel).await?;
-                if cancel.is_cancelled() {
-                    break;
-                }
-                let original: Vec<_> = tokens
-                    .iter()
-                    .filter(|t| t.start >= range.start && t.end <= range.end)
-                    .cloned()
-                    .collect();
-                let text = &source.text[text.clone()];
-                let better =
-                    aligner::exact_count(&heard, text) > aligner::exact_count(&original, text);
-                let part = Part::new(
-                    range.start,
-                    range.end,
-                    if better { &heard } else { &[] },
-                    true,
-                );
-                transcript.append(&root.join(TRANSCRIPT_FILE), part)?;
+        let mut transcript = transcript;
+        let gaps = aligner::rechecks(&source, &result.matches);
+        let total = gaps.len();
+        let unchecked: Vec<_> = gaps
+            .into_iter()
+            .filter(|(range, _)| {
+                !transcript
+                    .rechecks()
+                    .any(|p| p.from == range.start && p.to == range.end)
+            })
+            .collect();
+        let started = Instant::now();
+        for (index, (range, text)) in unchecked.iter().enumerate() {
+            if cancel.is_cancelled() {
+                break;
             }
-            transcript
-        };
+            let left = unchecked.len() - index;
+            progress(Progress::Rechecking {
+                done: total - left,
+                total,
+                remaining: (index > 0)
+                    .then(|| started.elapsed().as_secs_f64() / index as f64 * left as f64),
+            });
+            let heard = recheck(&app, audio.clone(), range, performance, &cancel).await?;
+            if cancel.is_cancelled() {
+                break;
+            }
+            let original: Vec<_> = tokens
+                .iter()
+                .filter(|t| t.start >= range.start && t.end <= range.end)
+                .cloned()
+                .collect();
+            let text = &source.text[text.clone()];
+            let better = aligner::exact_count(&heard, text) > aligner::exact_count(&original, text);
+            let part = Part::new(
+                range.start,
+                range.end,
+                if better { &heard } else { &[] },
+                true,
+            );
+            transcript.append(&root.join(TRANSCRIPT_FILE), part)?;
+        }
         progress(Progress::Aligning);
         result = tauri::async_runtime::spawn_blocking(move || {
             let sounds = transcript.sounds.as_deref().unwrap_or_default();
@@ -297,11 +290,11 @@ pub async fn sasayaki_transcribe(
     sasayaki::publish_match(&root, &result, Some(audio_path))
 }
 
-#[cfg(target_os = "macos")]
 async fn recheck(
     app: &AppHandle,
     mut audio: backend::Audio,
     range: &std::ops::Range<f64>,
+    performance: i32,
     cancel: &CancellationToken,
 ) -> Result<Vec<SasayakiToken>, String> {
     let (sender, mut events) = mpsc::unbounded_channel();
@@ -311,12 +304,13 @@ async fn recheck(
         app,
         audio,
         (range.start - 3.0).max(0.0),
-        0,
+        performance,
         sender,
         job.clone(),
     )?;
     let _guard = job.drop_guard();
     let mut heard = Vec::new();
+    let mut finished = false;
     while let Some(event) = events.recv().await {
         match event {
             Event::Tokens(tokens, _) => heard.extend(
@@ -325,8 +319,12 @@ async fn recheck(
                     .filter(|t| t.start >= range.start && t.end <= range.end),
             ),
             Event::Finish(Some(error)) if !cancel.is_cancelled() => return Err(error),
+            Event::Finish(_) => finished = true,
             _ => {}
         }
+    }
+    if !finished && !cancel.is_cancelled() {
+        return Err("Recheck task stopped unexpectedly".into());
     }
     Ok(heard)
 }
