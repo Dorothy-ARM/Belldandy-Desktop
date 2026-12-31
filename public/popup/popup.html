@@ -366,6 +366,7 @@
               Promise.resolve(window.__entries.slice(start, start + count)),
           },
           duplicateCheck: { postMessage: (fields) => bridgeCall("dupecheck", { fields }) },
+          duplicateCheckBatch: { postMessage: (entries) => bridgeCall("dupecheck-batch", { entries }) },
           mineEntry: { postMessage: (content) => bridgeCall("mine", { content }) },
           advancedMineEntry: { postMessage: (payload) => bridgeCall("mine-advanced", payload) },
           showNotes: { postMessage: (fields) => parent.postMessage({ hoshi: "show-notes", fields }, "*") },
@@ -664,6 +665,7 @@
           m?.hoshi === "mine-result" ||
           m?.hoshi === "mine-advanced-result" ||
           m?.hoshi === "dupecheck-result" ||
+          m?.hoshi === "dupecheck-batch-result" ||
           m?.hoshi === "kanji-result"
         ) {
           const reply = pendingReplies[m.id];

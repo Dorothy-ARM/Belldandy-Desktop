@@ -169,19 +169,28 @@
     });
   }
 
+  let openBookSeq = 0;
+
   async function openBook(id: string, skipSyncOnOpen = false) {
-    const book = books.find((b) => b.id === id)!;
+    const seq = ++openBookSeq;
+    const book = books.find((b) => b.id === id);
+    if (!book) return;
     const fullscreen = readerConfig.openInFullscreen ? enterFullscreen() : null;
     const document = await invoke<BookDocument>("open_book", { id });
+    if (seq !== openBookSeq) return;
     const resolvedLanguage = book.bookLanguage ?? document.bookLanguage ?? null;
     const autoProfile = profileForBookLanguage(resolvedLanguage);
     if (autoProfile) {
       await switchProfile(autoProfile);
+      if (seq !== openBookSeq) return;
     }
-    const bookInfo = await invoke<BookInfo>("load_book_info", { id });
-    const bookmark = await invoke<Bookmark | null>("load_bookmark", { id });
-    const savedHighlights = await invoke<BookHighlight[]>("load_highlights", { id });
+    const [bookInfo, bookmark, savedHighlights] = await Promise.all([
+      invoke<BookInfo>("load_book_info", { id }),
+      invoke<Bookmark | null>("load_bookmark", { id }),
+      invoke<BookHighlight[]>("load_highlights", { id }),
+    ]);
     await fullscreen;
+    if (seq !== openBookSeq) return;
     current = {
       id,
       folder: book.folder,
@@ -326,14 +335,17 @@
 {/snippet}
 
 {#if current}
-  <Reader
-    {...current}
-    onClose={() => {
-      current = null;
-      loadShelves();
-      refresh();
-    }}
-  />
+  {#key current.id}
+    <Reader
+      {...current}
+      onClose={() => {
+        openBookSeq++;
+        current = null;
+        loadShelves();
+        refresh();
+      }}
+    />
+  {/key}
 {:else}
   <div class="flex h-full">
     <Rail {view} onNavigate={(v) => (view = v)} />

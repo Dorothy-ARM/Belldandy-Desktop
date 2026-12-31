@@ -1,11 +1,18 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 const FONT_EXTENSIONS: [&str; 5] = ["ttf", "otf", "ttc", "woff", "woff2"];
 const FONTS_DIR: &str = "Fonts";
+
+type CachedFont = (u64, u128, String, Vec<u8>);
+static FONT_CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedFont>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,7 +127,29 @@ pub fn font_bytes(app: &AppHandle, file_name: &str) -> Option<(String, Vec<u8>)>
         "woff2" => "font/woff2",
         _ => return None,
     };
-    Some((mime.to_string(), fs::read(path).ok()?))
+    let meta = fs::metadata(&path).ok()?;
+    let len = meta.len();
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    {
+        let cache = FONT_CACHE.lock().unwrap();
+        if let Some((c_len, c_mtime, c_mime, c_bytes)) = cache.get(&path)
+            && *c_len == len
+            && *c_mtime == mtime_ns
+        {
+            return Some((c_mime.clone(), c_bytes.clone()));
+        }
+    }
+    let bytes = fs::read(&path).ok()?;
+    let mut cache = FONT_CACHE.lock().unwrap();
+    if cache.len() >= 16 {
+        cache.clear();
+    }
+    cache.insert(path, (len, mtime_ns, mime.to_string(), bytes.clone()));
+    Some((mime.to_string(), bytes))
 }
 
 type Weights = std::collections::BTreeMap<u16, String>;

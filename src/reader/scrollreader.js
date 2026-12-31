@@ -12,13 +12,19 @@ Object.assign(window.hoshiReader, {
     async loadChapter(href) {
         const url = new URL(encodeURI(href), location.href);
         const response = await fetch(`${url}?shell=1`);
+        if (!response.ok) {
+            throw new Error(`Failed to load chapter ${href}: ${response.status}`);
+        }
         const text = await response.text();
-        const doc = new DOMParser().parseFromString(text, 'application/xhtml+xml');
-
+        let doc = new DOMParser().parseFromString(text, 'application/xhtml+xml');
+        if (!doc.body || doc.querySelector('parsererror')) {
+            doc = new DOMParser().parseFromString(text, 'text/html');
+        }
         return { url, doc };
     },
 
     copyAttributes(source, target) {
+        if (!source) return;
         for (const attribute of source.attributes) {
             target.setAttributeNS(attribute.namespaceURI, attribute.name, attribute.value);
         }
@@ -86,10 +92,11 @@ Object.assign(window.hoshiReader, {
         html.classList.add('hoshi-root');
         el.dataset.hoshiStyles = this.collectStyles(doc, url, sheets).join(' ');
 
-        doc.body.querySelectorAll('script').forEach(node => node.remove());
-        this.resolveUrls(doc.body, url);
-
-        body.append(...doc.body.childNodes);
+        if (doc.body) {
+            doc.body.querySelectorAll('script').forEach(node => node.remove());
+            this.resolveUrls(doc.body, url);
+            body.append(...doc.body.childNodes);
+        }
         html.append(body);
         el.append(html);
 

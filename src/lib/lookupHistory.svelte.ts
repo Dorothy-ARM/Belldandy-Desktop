@@ -35,10 +35,34 @@ function loadInitial(): LookupHistoryItem[] {
   }
 }
 
-function persist(items: LookupHistoryItem[]) {
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingItems: LookupHistoryItem[] | null = null;
+
+function flushPersist() {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  if (!pendingItems) return;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(pendingItems));
   } catch {}
+  pendingItems = null;
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flushPersist);
+  window.addEventListener("beforeunload", flushPersist);
+}
+
+function persist(items: LookupHistoryItem[], immediate = false) {
+  pendingItems = items;
+  if (immediate) {
+    flushPersist();
+    return;
+  }
+  if (persistTimer) clearTimeout(persistTimer);
+  persistTimer = setTimeout(flushPersist, 350);
 }
 
 export const lookupHistory = $state<{ items: LookupHistoryItem[] }>({

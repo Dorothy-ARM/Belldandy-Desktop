@@ -1,16 +1,51 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use rbook::Epub;
 use rbook::epub::toc::EpubTocEntry;
+use regex::Regex;
 use serde::Serialize;
 use tauri::http::{Request, Response, header::CONTENT_TYPE};
 use tauri::{AppHandle, Manager, State};
 
 use crate::library::{self, normalize_resource_key};
 
+pub struct CachedBook {
+    pub id: String,
+    pub epub: Epub,
+    pub manifest_index: HashMap<String, String>,
+    pub spine: Vec<String>,
+}
+
+impl CachedBook {
+    fn new(id: String, epub: Epub) -> Self {
+        let mut manifest_index = HashMap::new();
+        for entry in epub.manifest().iter() {
+            if let Some(raw_key) = entry.resource().key().value() {
+                let norm = normalize_resource_key(raw_key);
+                manifest_index.entry(norm).or_insert_with(|| raw_key.to_string());
+            }
+        }
+        let spine: Vec<String> = epub
+            .spine()
+            .iter()
+            .filter_map(|entry| library::spine_item(&entry))
+            .filter_map(|entry| entry.resource().key().value().map(normalize_resource_key))
+            .collect();
+        Self {
+            id,
+            epub,
+            manifest_index,
+            spine,
+        }
+    }
+}
+
 #[derive(Default)]
-pub struct OpenBook(pub Mutex<Option<(String, Epub)>>);
+pub struct OpenBook(pub Mutex<Option<CachedBook>>);
+
+static RE_HEAD_OPEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<head(?:\s[^>]*)?>").unwrap());
+static RE_BODY_CLOSE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)</body\s*>").unwrap());
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,10 +105,9 @@ pub fn open_book(
     let root = library::book_dir(&app, &id).unwrap();
     let document = book_document(&epub);
     let info = library::load_book_info_at(&root);
-    if info
-        .as_ref()
-        .is_none_or(|info| info.chapter_info.len() < document.spine.len())
-    {
+    if info.as_ref().is_none_or(|info| {
+        info.version < library::BOOKINFO_VERSION || info.chapter_info.len() < document.spine.len()
+    }) {
         library::process_book_info(&epub, &root).ok();
     } else if info.is_some_and(|info| {
         info.images.is_none()
@@ -96,7 +130,7 @@ pub fn open_book(
 
     let mut document = document;
     document.book_language = resolved_lang;
-    *state.0.lock().unwrap() = Some((id, epub));
+    *state.0.lock().unwrap() = Some(CachedBook::new(id, epub));
     Ok(document)
 }
 
@@ -173,6 +207,7 @@ pub fn book_protocol(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec
                 Some((mime, bytes)) => Response::builder()
                     .header(CONTENT_TYPE, mime)
                     .header("Access-Control-Allow-Origin", "*")
+                    .header("Cache-Control", "public, max-age=31536000, immutable")
                     .body(bytes)
                     .unwrap(),
                 None => Response::builder().status(404).body(Vec::new()).unwrap(),
@@ -192,6 +227,7 @@ pub fn book_protocol(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec
         return Response::builder()
             .header(CONTENT_TYPE, "text/javascript")
             .header("Access-Control-Allow-Origin", "*")
+            .header("Cache-Control", "public, max-age=31536000, immutable")
             .body(js.as_bytes().to_vec())
             .unwrap();
     }
@@ -230,34 +266,42 @@ fn serve_resource(app: &AppHandle, path: &str, inject_reader: bool) -> Option<(S
     let (id, href) = path.trim_start_matches('/').split_once('/')?;
     let href = urlencoding::decode(href).ok()?;
 
-    let state = app.state::<OpenBook>();
-    let mut guard = state.0.lock().unwrap();
-    if !matches!(guard.as_ref(), Some((open_id, _)) if open_id == id) {
-        let epub_path = library::book_epub_path(app, id)?;
-        let epub = Epub::open(epub_path).ok()?;
-        *guard = Some((id.to_string(), epub));
-    }
-    let epub = &guard.as_ref().unwrap().1;
+    let (mime, raw_bytes) = {
+        let state = app.state::<OpenBook>();
+        let mut guard = state.0.lock().unwrap();
+        if !matches!(guard.as_ref(), Some(cached) if cached.id == id) {
+            let epub_path = library::book_epub_path(app, id)?;
+            let epub = Epub::open(epub_path).ok()?;
+            *guard = Some(CachedBook::new(id.to_string(), epub));
+        }
+        let cached = guard.as_ref().unwrap();
+        let entry = cached
+            .manifest_index
+            .get(href.as_ref())
+            .and_then(|raw_key| cached.epub.manifest().by_href(raw_key.as_str()))
+            .or_else(|| {
+                cached.epub.manifest().iter().find(|entry| {
+                    entry
+                        .resource()
+                        .key()
+                        .value()
+                        .map(normalize_resource_key)
+                        .as_deref()
+                        == Some(href.as_ref())
+                })
+            })?;
+        let mime = entry.kind().as_str().to_string();
+        let bytes = entry.read_bytes().ok()?;
+        (mime, bytes)
+    };
 
-    let entry = epub.manifest().iter().find(|entry| {
-        entry
-            .resource()
-            .key()
-            .value()
-            .map(normalize_resource_key)
-            .as_deref()
-            == Some(href.as_ref())
-    })?;
-
-    let mime = entry.kind().as_str().to_string();
-    let bytes = entry.read_bytes().ok()?;
-
+    // Perform script injection and CSS sanitization outside the OpenBook Mutex!
     let bytes = if inject_reader && mime.contains("html") {
-        inject_scripts(bytes)
+        inject_scripts(raw_bytes)
     } else if mime.contains("css") {
-        crate::css::sanitize_css(&String::from_utf8_lossy(&bytes)).into_bytes()
+        crate::css::sanitize_css(&String::from_utf8_lossy(&raw_bytes)).into_bytes()
     } else {
-        bytes
+        raw_bytes
     };
 
     Some((mime, bytes))
@@ -274,13 +318,7 @@ fn inject_scripts(bytes: Vec<u8>) -> Vec<u8> {
         r#"<script src="/__hoshi/boot.js"></script>"#,
     );
     let mut html = String::from_utf8_lossy(&bytes).into_owned();
-    let head_end = html
-        .find("<head>")
-        .map(|pos| pos + "<head>".len())
-        .or_else(|| {
-            html.find("<head ")
-                .and_then(|pos| html[pos..].find('>').map(|end| pos + end + 1))
-        });
+    let head_end = RE_HEAD_OPEN.find(&html).map(|m| m.end());
     if let Some(pos) = head_end {
         html.insert_str(pos, STYLE);
     }
@@ -289,8 +327,8 @@ fn inject_scripts(bytes: Vec<u8>) -> Vec<u8> {
     } else {
         format!("{STYLE}{TAGS}")
     };
-    match html.rfind("</body>") {
-        Some(pos) => html.insert_str(pos, &tags),
+    match RE_BODY_CLOSE.find_iter(&html).last() {
+        Some(m) => html.insert_str(m.start(), &tags),
         None => html.push_str(&tags),
     }
     html.into_bytes()
@@ -306,8 +344,16 @@ fn continuous_shell(app: &AppHandle, id: &str) -> Option<Vec<u8>> {
         r#"<script src="/__hoshi/input.js"></script>"#,
         r#"<script src="/__hoshi/scrollboot.js"></script>"#,
     );
-    let epub = Epub::open(library::book_epub_path(app, id)?).ok()?;
-    let spine = serde_json::to_string(&book_document(&epub).spine)
+    let spine_list = {
+        let state = app.state::<OpenBook>();
+        let mut guard = state.0.lock().unwrap();
+        if !matches!(guard.as_ref(), Some(cached) if cached.id == id) {
+            let epub = Epub::open(library::book_epub_path(app, id)?).ok()?;
+            *guard = Some(CachedBook::new(id.to_string(), epub));
+        }
+        guard.as_ref().unwrap().spine.clone()
+    };
+    let spine = serde_json::to_string(&spine_list)
         .ok()?
         .replace('<', "\\u003c");
     Some(

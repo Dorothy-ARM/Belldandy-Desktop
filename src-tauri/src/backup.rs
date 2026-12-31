@@ -173,7 +173,9 @@ fn validate_restored_folder(restored: &Path, expected: &str) -> Result<(), Strin
             if empty {
                 Err("Backup archive is empty".to_string())
             } else {
-                Ok(())
+                Err(format!(
+                    "Unrecognized backup archive: does not look like a valid {expected} backup"
+                ))
             }
         }
         _ => Ok(()),
@@ -328,6 +330,30 @@ mod tests {
             "[\"OALD\"]"
         );
 
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn backup_rejects_unrecognized_non_empty_archive() {
+        let dir = std::env::temp_dir().join(format!("belldandy-badbak-{}", uuid::Uuid::new_v4()));
+        let junk = dir.join("junk");
+        let books = dir.join("Books");
+        fs::create_dir_all(&junk).unwrap();
+        fs::write(junk.join("random.txt"), b"not a backup").unwrap();
+        fs::create_dir_all(books.join("KeepMe")).unwrap();
+        fs::write(books.join("KeepMe/metadata.json"), b"{}").unwrap();
+
+        let archive = dir.join("random.hoshi");
+        {
+            let file = fs::File::create(&archive).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            zip.start_file("random.txt", zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut zip, b"not a backup").unwrap();
+            zip.finish().unwrap();
+        }
+        let err = restore_archive(&archive, &books, "Books", Some(&dir)).unwrap_err();
+        assert!(err.to_string().contains("Unrecognized backup archive"), "unexpected error: {err}");
+        assert!(books.join("KeepMe/metadata.json").is_file());
         fs::remove_dir_all(&dir).ok();
     }
 }

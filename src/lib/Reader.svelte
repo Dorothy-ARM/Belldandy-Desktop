@@ -1316,9 +1316,49 @@
     if (readerPanel === "Highlights" && !highlights.length) readerPanel = null;
   });
 
+  const highlightsByChapter = $derived.by(() => {
+    const grouped = new Map<number, BookHighlight[]>();
+    if (!highlights.length) return grouped;
+    const ranges = spine
+      .map((href, spineIndex) => {
+        const chapter = bookInfo.chapterInfo[href];
+        return chapter
+          ? {
+              spineIndex,
+              start: chapter.currentTotal,
+              end: chapter.currentTotal + chapter.chapterCount,
+            }
+          : null;
+      })
+      .filter((item): item is { spineIndex: number; start: number; end: number } => item !== null)
+      .sort((a, b) => a.start - b.start);
+    for (const highlight of highlights) {
+      // Binary search the owning chapter in O(log C)
+      let lo = 0;
+      let hi = ranges.length - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const r = ranges[mid];
+        if (highlight.character < r.start) {
+          hi = mid - 1;
+        } else if (highlight.character >= r.end) {
+          lo = mid + 1;
+        } else {
+          let list = grouped.get(r.spineIndex);
+          if (!list) {
+            list = [];
+            grouped.set(r.spineIndex, list);
+          }
+          list.push(highlight);
+          break;
+        }
+      }
+    }
+    return grouped;
+  });
+
   function chapterHighlights(chapterIndex = index) {
-    const chapter = bookInfo.chapterInfo[spine[chapterIndex]];
-    return chapter ? highlights.filter((highlight) => highlight.character >= chapter.currentTotal && highlight.character < chapter.currentTotal + chapter.chapterCount) : [];
+    return highlightsByChapter.get(chapterIndex) ?? [];
   }
 
   function saveHighlights() {

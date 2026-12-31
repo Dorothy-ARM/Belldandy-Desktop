@@ -171,9 +171,13 @@ pub struct BookListItem {
     pub epub_removed: bool,
 }
 
+pub const BOOKINFO_VERSION: u32 = 2;
+
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct BookInfo {
+    #[serde(default)]
+    pub version: u32,
     pub character_count: usize,
     pub chapter_info: HashMap<String, ChapterInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -288,13 +292,25 @@ static RE_SCRIPT_STYLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)<(?:script|style)[^>]*>.*?</(?:script|style)>").unwrap());
 static RE_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwrap());
 static RE_NAV_ANCHOR: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?s)<a[^>]*?hrefs*=s*["']([^"']*)["'][^>]*>(.*?)</a>"#).unwrap()
+    Regex::new(r#"(?s)<a\b[^>]*?\bhref\s*=\s*["']([^"']*)["'][^>]*>(.*?)</a>"#).unwrap()
 });
 static RE_NUMERIC_ENTITY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"&#[xX]?[0-9A-Fa-f]+;").unwrap());
+    LazyLock::new(|| Regex::new(r"&#(?:[xX]([0-9A-Fa-f]+)|([0-9]+));").unwrap());
 pub const CHARACTER_CLASS: &str = r"0-9A-Za-z○◯々-〇〻ぁ-ゖゝ-ゞァ-ヺー０-９Ａ-Ｚａ-ｚｦ-ﾝ가-힣ㄱ-ㆎ\p{Radical}\p{Unified_Ideograph}";
 static RE_NON_MATCH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!("[^{CHARACTER_CLASS}]")).unwrap());
+
+pub(crate) fn decode_numeric_entities(text: &str) -> std::borrow::Cow<'_, str> {
+    RE_NUMERIC_ENTITY.replace_all(text, |caps: &regex::Captures| {
+        let code = caps
+            .get(1)
+            .and_then(|hex| u32::from_str_radix(hex.as_str(), 16).ok())
+            .or_else(|| caps.get(2).and_then(|dec| dec.as_str().parse::<u32>().ok()));
+        code.and_then(char::from_u32)
+            .map(|c| c.to_string())
+            .unwrap_or_default()
+    })
+}
 
 pub fn body(html: &str) -> &str {
     RE_BODY.find(html).map_or(html, |m| m.as_str())
@@ -309,12 +325,13 @@ pub fn strip(html: &str) -> String {
     let s = RE_RP.replace_all(&s, "");
     let s = RE_SCRIPT_STYLE.replace_all(&s, "");
     let s = RE_TAG.replace_all(&s, "");
-    RE_NUMERIC_ENTITY
-        .replace_all(&s, "")
+    decode_numeric_entities(&s)
         .replace("&nbsp;", " ")
         .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
 }
 
 pub fn count_chars(html: &str) -> usize {
@@ -645,9 +662,38 @@ pub(crate) fn cover_url(app: &AppHandle, book: &BookMetadata) -> Option<PathBuf>
     Some(find_path(&app_dir, cover).unwrap_or_else(|| app_dir.join(cover)))
 }
 
+fn is_safe_path_segment(seg: &str) -> bool {
+    if seg.is_empty() || seg == "." || seg == ".." || seg.contains(['\\', '\0']) {
+        return false;
+    }
+    let mut comps = Path::new(seg).components();
+    matches!(
+        (comps.next(), comps.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    )
+}
+
 pub(crate) fn find_path(directory: &Path, path: &str) -> Option<PathBuf> {
-    path.split('/')
+    if path.is_empty() {
+        return directory.exists().then(|| directory.to_path_buf());
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    if !segments.iter().all(|seg| is_safe_path_segment(seg)) {
+        return None;
+    }
+    let direct = segments
+        .iter()
+        .fold(directory.to_path_buf(), |acc, seg| acc.join(seg));
+    if direct.exists() {
+        return Some(direct);
+    }
+    segments
+        .into_iter()
         .try_fold(directory.to_path_buf(), |dir, name| {
+            let exact = dir.join(name);
+            if exact.exists() {
+                return Some(exact);
+            }
             fs::read_dir(dir)
                 .ok()?
                 .filter_map(Result::ok)
@@ -886,7 +932,10 @@ pub(crate) fn process_book_info(epub: &Epub, root: &Path) -> Result<(), String> 
 }
 
 pub(crate) fn process_book(epub: &Epub) -> BookInfo {
-    let mut info = BookInfo::default();
+    let mut info = BookInfo {
+        version: BOOKINFO_VERSION,
+        ..BookInfo::default()
+    };
     let mut toc_fragments: HashMap<String, Vec<String>> = HashMap::new();
     if let Some(root) = epub.toc().contents() {
         collect_toc_fragments(&root, &mut toc_fragments);
@@ -1597,4 +1646,18 @@ pub fn cover_protocol(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Ve
         .header(CONTENT_TYPE, mime_for(&path.to_string_lossy()))
         .body(bytes)
         .unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_decodes_numeric_entities_and_nav_anchor_matches_href() {
+        assert_eq!(strip("<p>彼は&#x65E5;&#26412;へ行った。</p>"), "彼は日本へ行った。");
+        let nav = r#"<a href="chap1.xhtml"><ruby>序章<rt>じょしょう</rt></ruby></a>"#;
+        let caps = RE_NAV_ANCHOR.captures(nav).expect("RE_NAV_ANCHOR should match standard href");
+        assert_eq!(&caps[1], "chap1.xhtml");
+        assert_eq!(strip(&caps[2]), "序章");
+    }
 }

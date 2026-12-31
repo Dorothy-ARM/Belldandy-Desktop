@@ -1645,14 +1645,22 @@ function updateButtonSlot(slot, changes) {
 async function playEntryAudio(entryIndex, sourceIndex = null) {
     const entry = window.lookupEntries?.[entryIndex];
     if (!entry) { return; }
+    const generation = renderGeneration;
+    const cache = audioUrls;
     const audioSlot = getButtonSlots('audio', entryIndex)[0];
     
+    let url = cache[entryIndex];
     if (sourceIndex !== null) {
-        audioUrls[entryIndex] = (await fetchAudioList(entryIndex))[sourceIndex]?.url || null;
-    } else if (!audioUrls[entryIndex]) {
-        audioUrls[entryIndex] = await fetchAudioUrl(entry.expression, entry.reading);
+        url = (await fetchAudioList(entryIndex))[sourceIndex]?.url || null;
+        if (generation !== renderGeneration || cache !== audioUrls) { return; }
+        cache[entryIndex] = url;
+    } else if (!url) {
+        url = await fetchAudioUrl(entry.expression, entry.reading);
+        if (generation !== renderGeneration || cache !== audioUrls) { return; }
+        cache[entryIndex] = url;
     }
-    if (!audioUrls[entryIndex] || !playWordAudio(audioUrls[entryIndex])) {
+    if (generation !== renderGeneration || cache !== audioUrls) { return; }
+    if (!url || !playWordAudio(url)) {
         updateButtonSlot(audioSlot, { state: 'error' });
         setTimeout(() => updateButtonSlot(audioSlot, { state: 'default' }), 1500);
     }
@@ -1666,6 +1674,104 @@ function duplicateFields(entry) {
         '{reading}': entry.reading || '',
         '{ipa}': [...new Set(readings)].join(', ') || entry.reading || ''
     };
+}
+
+function applyDuplicateResults(entryIndex, results) {
+    getButtonSlots('mine', entryIndex).forEach(slot => {
+        const i = Number(slot.dataset.slotIndex);
+        const isDuplicate = results?.[i] === true;
+        const isValidFormat = window.validFormatFlags[i];
+        updateButtonSlot(slot, {
+            state: isDuplicate ? 'duplicate' : 'default',
+            enabled: isValidFormat && !(isDuplicate && window.duplicateBehavior === 'prevent')
+        });
+        updateButtonSlot(getButtonSlot('note', entryIndex, i), {
+            hidden: !isDuplicate || window.disableShowNotes
+        });
+    });
+}
+
+let pendingDupeIndices = new Set();
+let dupeBatchTimer = null;
+let dupeBatchGeneration = -1;
+
+function scheduleDuplicateCheck(entryIndex) {
+    if (!window.cardFormatCount) {
+        return;
+    }
+    if (dupeBatchGeneration !== renderGeneration) {
+        if (dupeBatchTimer !== null) {
+            cancelAnimationFrame(dupeBatchTimer);
+            dupeBatchTimer = null;
+        }
+        pendingDupeIndices.clear();
+        dupeBatchGeneration = renderGeneration;
+    }
+    pendingDupeIndices.add(entryIndex);
+    if (dupeBatchTimer !== null) {
+        return;
+    }
+    const generation = renderGeneration;
+    dupeBatchTimer = requestAnimationFrame(() => {
+        dupeBatchTimer = null;
+        if (generation !== renderGeneration) {
+            return;
+        }
+        const indices = [...pendingDupeIndices];
+        pendingDupeIndices.clear();
+        checkDuplicatesBatch(indices, 0);
+    });
+}
+
+async function checkDuplicatesBatch(indices, attempt = 0) {
+    if (!window.cardFormatCount || !indices.length) {
+        return;
+    }
+    const generation = renderGeneration;
+    const validIndices = [];
+    const payload = [];
+    for (const idx of indices) {
+        const entry = window.lookupEntries?.[idx];
+        if (!entry) continue;
+        validIndices.push(idx);
+        payload.push(duplicateFields(entry));
+    }
+    if (!validIndices.length) {
+        return;
+    }
+
+    const batchHandler = webkit.messageHandlers.duplicateCheckBatch;
+    if (!batchHandler) {
+        for (const idx of validIndices) {
+            checkDuplicates(idx, attempt);
+        }
+        return;
+    }
+
+    let results;
+    try {
+        results = await batchHandler.postMessage(payload);
+    } catch {
+        if (generation !== renderGeneration) { return; }
+        for (const idx of validIndices) {
+            getButtonSlots('mine', idx).forEach(slot => {
+                updateButtonSlot(slot, { state: 'error', enabled: false });
+            });
+        }
+        if (attempt < 3) {
+            const delay = Math.min(2000 * (2 ** attempt), 15000);
+            setTimeout(() => {
+                if (generation === renderGeneration) {
+                    checkDuplicatesBatch(validIndices, attempt + 1);
+                }
+            }, delay);
+        }
+        return;
+    }
+    if (generation !== renderGeneration || !Array.isArray(results)) {
+        return;
+    }
+    validIndices.forEach((idx, pos) => applyDuplicateResults(idx, results[pos]));
 }
 
 async function checkDuplicates(entryIndex, attempt = 0) {
@@ -1686,35 +1792,28 @@ async function checkDuplicates(entryIndex, attempt = 0) {
         getButtonSlots('mine', entryIndex).forEach(slot => {
             updateButtonSlot(slot, { state: 'error', enabled: false });
         });
-        const delay = Math.min(2000 * (2 ** Math.min(attempt, 3)), 15000);
-        setTimeout(() => {
-            if (generation === renderGeneration) { checkDuplicates(entryIndex, attempt + 1); }
-        }, delay);
+        if (attempt < 3) {
+            const delay = Math.min(2000 * (2 ** attempt), 15000);
+            setTimeout(() => {
+                if (generation === renderGeneration) { checkDuplicates(entryIndex, attempt + 1); }
+            }, delay);
+        }
         return;
     }
     if (generation !== renderGeneration || results === null) {
         return;
     }
-    getButtonSlots('mine', entryIndex).forEach(slot => {
-        const i = Number(slot.dataset.slotIndex);
-        const isDuplicate = results?.[i] === true;
-        const isValidFormat = window.validFormatFlags[i];
-        updateButtonSlot(slot, {
-            state: isDuplicate ? 'duplicate' : 'default',
-            enabled: isValidFormat && !(isDuplicate && window.duplicateBehavior === 'prevent')
-        });
-        updateButtonSlot(getButtonSlot('note', entryIndex, i), {
-            hidden: !isDuplicate || window.disableShowNotes
-        });
-    });
+    applyDuplicateResults(entryIndex, results);
 }
 
 function recheckDuplicates() {
-    const indices = new Set(
+    const indices = [...new Set(
         [...document.querySelectorAll('.button-slot[data-kind="mine"]')]
             .map(slot => Number(slot.dataset.entryIndex))
-    );
-    indices.forEach((idx) => checkDuplicates(idx));
+    )];
+    if (indices.length) {
+        checkDuplicatesBatch(indices, 0);
+    }
 }
 
 async function mineEntryAtIndex(entryIndex, slotIndex) {
@@ -1851,7 +1950,7 @@ function createEntryHeader(entry, idx) {
     if (window.cardFormatCount > 0) {
         buttonsContainer.appendChild(createButtonSlot('mine-edit', idx, 0, true));
     }
-    checkDuplicates(idx);
+    scheduleDuplicateCheck(idx);
     
     if (window.audioSources?.length) {
         buttonsContainer.appendChild(createButtonSlot('audio', idx, null));

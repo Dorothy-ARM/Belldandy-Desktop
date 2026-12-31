@@ -407,7 +407,11 @@ window.hoshiInput = (function () {
             }
         });
 
-        const loads = Array.from(document.querySelectorAll('img')).map(img => {
+        const imgs = Array.from(document.querySelectorAll('img'));
+        if (!imgs.length) {
+            return Promise.resolve();
+        }
+        const loads = imgs.map(img => {
             return new Promise(resolve => {
                 function processImg() {
                     setupLoadedImage(img);
@@ -423,7 +427,7 @@ window.hoshiInput = (function () {
             });
         });
 
-        return Promise.all(loads).then(() => new Promise(resolve => setTimeout(resolve, 50)));
+        return Promise.all(loads).then(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
     }
 
     document.addEventListener('contextmenu', onContextMenu);

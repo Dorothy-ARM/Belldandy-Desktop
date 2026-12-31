@@ -992,37 +992,70 @@ pub async fn anki_fetch(app: AppHandle, state: State<'_, AnkiState>, profile: Op
     }
 }
 
+fn is_duplicate_error(note_result: &Value) -> bool {
+    let can_add = note_result.get("canAdd").and_then(|v| v.as_bool());
+    if can_add != Some(false) {
+        return false;
+    }
+    match note_result.get("error").and_then(|v| v.as_str()) {
+        Some(err) => err.to_ascii_lowercase().contains("duplicate"),
+        None => true,
+    }
+}
+
 #[tauri::command]
 pub async fn anki_check_duplicates(
     app: AppHandle,
     fields: HashMap<String, String>,
     profile: Option<Profile>,
 ) -> Result<Vec<bool>, String> {
+    let mut batch = anki_check_duplicates_batch(app, vec![fields], profile).await?;
+    Ok(batch.pop().unwrap_or_default())
+}
+
+#[tauri::command]
+pub async fn anki_check_duplicates_batch(
+    app: AppHandle,
+    entries: Vec<HashMap<String, String>>,
+    profile: Option<Profile>,
+) -> Result<Vec<Vec<bool>>, String> {
     let config = config_for(&app, profile);
     let formats = config.formats(&app);
-    let mut results = vec![false; formats.len()];
+    let mut results = vec![vec![false; formats.len()]; entries.len()];
+    if entries.is_empty() || formats.is_empty() {
+        return Ok(results);
+    }
 
     let mut notes: Vec<Value> = Vec::new();
-    let mut indices: Vec<usize> = Vec::new();
-    for (i, format) in formats.iter().enumerate() {
-        let (Some(deck), Some(model), Some(first)) = (
-            format.selected_deck.clone(),
-            format.selected_note_type.clone(),
-            first_field(&config, format).cloned(),
-        ) else {
-            continue;
-        };
-        let word = duplicate_word(format.field_mappings.get(&first), &fields);
-        if word.is_empty() {
-            continue;
+    let mut dedup: HashMap<(String, String, String, String), usize> = HashMap::new();
+    let mut targets: Vec<(usize, usize, usize)> = Vec::new();
+
+    for (entry_idx, fields) in entries.iter().enumerate() {
+        for (format_idx, format) in formats.iter().enumerate() {
+            let (Some(deck), Some(model), Some(first)) = (
+                format.selected_deck.clone(),
+                format.selected_note_type.clone(),
+                first_field(&config, format).cloned(),
+            ) else {
+                continue;
+            };
+            let word = duplicate_word(format.field_mappings.get(&first), fields);
+            if word.is_empty() {
+                continue;
+            }
+            let key = (deck.clone(), model.clone(), first.clone(), word.clone());
+            let note_idx = *dedup.entry(key).or_insert_with(|| {
+                let idx = notes.len();
+                notes.push(json!({
+                    "deckName": deck,
+                    "modelName": model,
+                    "fields": { first: word },
+                    "options": duplicate_options(&config, &deck),
+                }));
+                idx
+            });
+            targets.push((entry_idx, format_idx, note_idx));
         }
-        notes.push(json!({
-            "deckName": deck,
-            "modelName": model,
-            "fields": { first: word },
-            "options": duplicate_options(&config, &deck),
-        }));
-        indices.push(i);
     }
 
     if notes.is_empty() {
@@ -1041,9 +1074,9 @@ pub async fn anki_check_duplicates(
                 .reachable
                 .store(true, Ordering::Relaxed);
             if let Some(arr) = value.as_array() {
-                for (idx, note_result) in indices.iter().zip(arr) {
-                    if let Some(can_add) = note_result.get("canAdd").and_then(|v| v.as_bool()) {
-                        results[*idx] = !can_add;
+                for (entry_idx, format_idx, note_idx) in targets {
+                    if let Some(note_result) = arr.get(note_idx) {
+                        results[entry_idx][format_idx] = is_duplicate_error(note_result);
                     }
                 }
             }

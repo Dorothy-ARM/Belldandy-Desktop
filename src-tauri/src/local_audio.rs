@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 
@@ -9,8 +9,55 @@ use tauri::AppHandle;
 use crate::anki;
 
 const MAX_FALLBACK_MISS_CACHE: usize = 4096;
+const MAX_RESPONSE_CACHE: usize = 4096;
 static FALLBACK_MISSES: LazyLock<Mutex<(String, HashSet<String>)>> =
     LazyLock::new(|| Mutex::new((String::new(), HashSet::new())));
+static RESPONSE_CACHE: LazyLock<Mutex<(String, HashMap<String, Vec<u8>>)>> =
+    LazyLock::new(|| Mutex::new((String::new(), HashMap::new())));
+static CACHED_DB: LazyLock<Mutex<Option<(String, Connection)>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+fn response_cached(db_key: &str, url: &str) -> Option<Vec<u8>> {
+    let guard = RESPONSE_CACHE.lock().unwrap();
+    if guard.0 == db_key {
+        guard.1.get(url).cloned()
+    } else {
+        None
+    }
+}
+
+fn store_response_cache(db_key: &str, url: &str, bytes: &[u8]) {
+    let mut guard = RESPONSE_CACHE.lock().unwrap();
+    if guard.0 != db_key {
+        guard.0 = db_key.to_string();
+        guard.1.clear();
+    } else if guard.1.len() >= MAX_RESPONSE_CACHE {
+        guard.1.clear();
+    }
+    guard.1.insert(url.to_string(), bytes.to_vec());
+}
+
+fn with_cached_db<T>(app: &AppHandle, f: impl FnOnce(&Connection, &str) -> Option<T>) -> Option<T> {
+    let path = db_path(app)?;
+    let key = db_cache_key(&path);
+    let mut guard = CACHED_DB.lock().unwrap();
+    let needs_open = match guard.as_ref() {
+        Some((cached_key, _)) => cached_key != &key,
+        None => true,
+    };
+    if needs_open {
+        let conn = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .ok()?;
+        let _ = conn.pragma_update(None, "mmap_size", 268_435_456i64);
+        let _ = conn.pragma_update(None, "cache_size", -32_768i64);
+        *guard = Some((key.clone(), conn));
+    }
+    let (_, conn) = guard.as_ref()?;
+    f(conn, &key)
+}
 
 fn fallback_miss_cached(db_key: &str, lower: &str) -> bool {
     let guard = FALLBACK_MISSES.lock().unwrap();
@@ -50,10 +97,6 @@ fn db_path(app: &AppHandle) -> Option<PathBuf> {
         .local_audio_path
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
-}
-
-fn open_db(app: &AppHandle) -> Option<Connection> {
-    Connection::open_with_flags(db_path(app)?, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()
 }
 
 fn katakana_to_hiragana(text: &str) -> String {
@@ -115,8 +158,12 @@ fn db_cache_key(path: &std::path::Path) -> String {
 fn lookup(app: &AppHandle, url: &str) -> Option<Vec<u8>> {
     let path = db_path(app)?;
     let key = db_cache_key(&path);
-    let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    lookup_in_with_key(&conn, url, Some(&key))
+    if let Some(hit) = response_cached(&key, url) {
+        return Some(hit);
+    }
+    let result = with_cached_db(app, |conn, db_key| lookup_in_with_key(conn, url, Some(db_key)))?;
+    store_response_cache(&key, url, &result);
+    Some(result)
 }
 
 fn english_title_case(text: &str) -> String {
@@ -335,7 +382,7 @@ pub fn audio_format(bytes: &[u8]) -> (&'static str, &'static str) {
 }
 
 pub fn audio_bytes(app: &AppHandle, source: &str, file: &str) -> Option<Vec<u8>> {
-    read_audio(&open_db(app)?,source,file)
+    with_cached_db(app, |conn, _| read_audio(conn, source, file))
 }
 
 fn read_audio(conn:&Connection,source:&str,file:&str) -> Option<Vec<u8>> {

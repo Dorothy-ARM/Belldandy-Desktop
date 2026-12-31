@@ -73,11 +73,13 @@ export function series(books: BookMetadata[], names: Record<string, string> = {}
 
   for (const book of manual) {
     const name = book.series!.trim();
-    const existing = result.find((group) => nameKey(group.name) === nameKey(name));
+    const key = `manual\u0000${nameKey(name)}`;
+    const existing = result.find(
+      (group) => group.key === key || nameKey(group.name) === nameKey(name),
+    );
     if (existing) {
       existing.books.push(book);
     } else {
-      const key = `manual\u0000${nameKey(name)}`;
       result.push({ key, name: names[key] || name, books: [book] });
     }
   }

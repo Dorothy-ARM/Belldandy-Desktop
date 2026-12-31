@@ -143,6 +143,24 @@ pub fn save_json<T: Serialize + Send + 'static>(path: PathBuf, value: T) -> Sync
     queue_write(path, move || Ok(serde_json::to_vec(&value)?))
 }
 
+/// Queue a JSON write in FIFO order and wait until the atomic disk write actually finishes,
+/// propagating any serialization or I/O failure to the caller before destructive cleanup.
+pub fn save_json_sync<T: Serialize + Send + 'static>(path: PathBuf, value: T) -> SyncResult<()> {
+    let bytes = serde_json::to_vec(&value)?;
+    let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+    WRITES
+        .send(Box::new(move || {
+            let res = write_atomic(&path, &bytes).map_err(|e| e.to_string());
+            let _ = tx.send(res);
+        }))
+        .map_err(|error| error.to_string())?;
+    match rx.recv() {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => Err(error.into()),
+        Err(error) => Err(error.to_string().into()),
+    }
+}
+
 pub fn write_atomic(path: &Path, data: &[u8]) -> SyncResult<()> {
     let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
     fs::write(&temporary, data)?;
@@ -498,10 +516,20 @@ impl SyncStorage {
     pub fn prepare_library(&mut self) -> SyncResult<()> {
         let mut empty = Vec::new();
         for root in Self::book_directories() {
-            let sessions = statistics::load(&root);
+            let sessions_result = statistics::load_checked(&root);
             self.prepare_book(&root);
-            if is_archived(&root) && sessions.is_empty() {
-                empty.push(root);
+            if is_archived(&root) {
+                match sessions_result {
+                    Ok(None) => empty.push(root),
+                    Ok(Some(sessions)) if sessions.is_empty() => empty.push(root),
+                    Ok(Some(_)) => {}
+                    Err(error) => {
+                        eprintln!(
+                            "Skipping auto-delete of archived statistics at {} due to read error: {error}",
+                            root.display()
+                        );
+                    }
+                }
             }
         }
 

@@ -267,6 +267,21 @@
         );
         break;
       }
+      case "dupecheck-batch": {
+        const profile = contentLanguage;
+        ankiQueue
+          .enqueue(ankiOwner, () =>
+            invoke<boolean[][]>("anki_check_duplicates_batch", {
+              entries: m.entries,
+              profile,
+            }),
+          )
+          .then(
+            (result) => send({ hoshi: "dupecheck-batch-result", id: m.id, result }),
+            (error) => send({ hoshi: "dupecheck-batch-result", id: m.id, error: String(error) }),
+          );
+        break;
+      }
       case "show-notes":
         onShowNotes(m.fields, contentLanguage);
         break;

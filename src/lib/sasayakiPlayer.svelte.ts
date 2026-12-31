@@ -70,7 +70,7 @@ type NowPlaying = {
 };
 
 export class SasayakiPlayer {
-  matchData = $state<SasayakiMatchData | null>(null);
+  matchData = $state.raw<SasayakiMatchData | null>(null);
   currentTime = $state(0);
   duration = $state(0);
   isPlaying = $state(false);
@@ -84,6 +84,11 @@ export class SasayakiPlayer {
 
   playback = $state.raw<SasayakiPlayback>({ lastPosition: 0, delay: 0, rate: 1, volume: 1 });
   private timeline = new CueTimeline();
+  private cuesByChapter = new Map<number, { id: string; start: number; length: number }[]>();
+  private cueById = new Map<string, SasayakiMatch>();
+  private disposed = false;
+  private loadGen = 0;
+  private playGen = 0;
   private unmutedVolume = 1;
   private audio: HTMLAudioElement | null = null;
   private ticker = 0;
@@ -129,6 +134,8 @@ export class SasayakiPlayer {
   }
 
   dispose() {
+    this.disposed = true;
+    this.loadGen++;
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
     this.teardown();
   }
@@ -173,22 +180,46 @@ export class SasayakiPlayer {
 
 
   async load() {
-    await this.reloadMatch();
-    await this.reloadPlayback();
+    const gen = ++this.loadGen;
+    await this.reloadMatch(gen);
+    if (this.disposed || gen !== this.loadGen) return;
+    await this.reloadPlayback(gen);
+    if (this.disposed || gen !== this.loadGen) return;
     this.restoreAudio();
   }
 
-  async reloadMatch() {
-    this.matchData = await invoke<SasayakiMatchData | null>("sasayaki_load_match", {
-      id: this.id,
-    });
-    this.timeline = new CueTimeline(this.matchData);
+  private rebuildCueIndexes() {
+    const byChapter = new Map<number, { id: string; start: number; length: number }[]>();
+    const byId = new Map<string, SasayakiMatch>();
+    for (const match of this.matchData?.matches ?? []) {
+      byId.set(match.id, match);
+      let list = byChapter.get(match.chapterIndex);
+      if (!list) {
+        list = [];
+        byChapter.set(match.chapterIndex, list);
+      }
+      list.push({ id: match.id, start: match.start, length: match.length });
+    }
+    this.cuesByChapter = byChapter;
+    this.cueById = byId;
   }
 
-  async reloadPlayback() {
-    this.playback = (await invoke<SasayakiPlayback | null>("sasayaki_load_playback", {
+  async reloadMatch(expectedGen?: number) {
+    const data = await invoke<SasayakiMatchData | null>("sasayaki_load_match", {
+      id: this.id,
+    });
+    if (this.disposed || (expectedGen !== undefined && expectedGen !== this.loadGen)) return;
+    this.matchData = data;
+    this.timeline = new CueTimeline(this.matchData);
+    this.rebuildCueIndexes();
+  }
+
+  async reloadPlayback(expectedGen?: number) {
+    const loaded = (await invoke<SasayakiPlayback | null>("sasayaki_load_playback", {
       id: this.id,
     })) ?? { lastPosition: 0, delay: 0, rate: 1, volume: 1 };
+    if (this.disposed || (expectedGen !== undefined && expectedGen !== this.loadGen)) return;
+    this.playback = loaded;
     this.currentTime = this.playback.lastPosition;
     this.delay = this.playback.delay;
     this.rate = this.playback.rate;
@@ -229,22 +260,31 @@ export class SasayakiPlayer {
   }
 
   importAudio(path: string) {
+    // Only reset playback position when switching from a DIFFERENT existing audio file;
+    // first-time linking must preserve cloud-synced playback progress!
+    const replacingExisting = Boolean(this.playback.audioPath) && this.playback.audioPath !== path;
     this.teardown();
-    this.playback = { ...this.playback, audioPath: path };
+    this.playback = {
+      ...this.playback,
+      audioPath: path,
+      lastPosition: replacingExisting ? 0 : this.playback.lastPosition,
+    };
+    if (replacingExisting) {
+      this.currentTime = 0;
+      this.lastUpdate = -1;
+    }
     this.savePlayback();
     this.audioFailed = false;
     this.setupPlayer();
   }
 
   restoreAudio() {
-    if (!this.playback.audioPath) return;
+    if (this.disposed || !this.playback.audioPath) return;
     this.setupPlayer();
   }
 
   cues(chapterIndex: number) {
-    return (this.matchData?.matches ?? [])
-      .filter((match) => match.chapterIndex === chapterIndex)
-      .map((match) => ({ id: match.id, start: match.start, length: match.length }));
+    return this.cuesByChapter.get(chapterIndex) ?? [];
   }
 
   togglePlayback() {
@@ -378,8 +418,11 @@ export class SasayakiPlayer {
   }
 
   handlePageChanged(cueIds: string[], play: boolean | null) {
-    const ids = new Set(cueIds);
-    const cues = (this.matchData?.matches ?? []).filter((match) => ids.has(match.id));
+    const cues: SasayakiMatch[] = [];
+    for (const id of cueIds) {
+      const match = this.cueById.get(id);
+      if (match) cues.push(match);
+    }
 
     this.pageRange = null;
     if (play !== null) {
@@ -418,6 +461,7 @@ export class SasayakiPlayer {
   }
 
   teardown() {
+    this.playGen++;
     this.releaseWakeLock();
     this.cancelImagePause();
     clearInterval(this.ticker);
@@ -453,17 +497,20 @@ export class SasayakiPlayer {
     audio.playbackRate = this.rate;
     audio.volume = this.volume;
     audio.addEventListener("loadedmetadata", () => {
+      if (this.audio !== audio) return;
       this.duration = Number.isFinite(audio.duration) ? audio.duration : 0;
       audio.currentTime = this.currentTime;
     });
     audio.addEventListener("ended", () => {
+      if (this.audio !== audio) return;
       this.stopPlaybackTime = null;
-      this.isPlaying = false;
-      this.releaseWakeLock();
-      clearInterval(this.ticker);
+      this.stopPlaybackState();
     });
     audio.addEventListener("error", () => {
+      if (this.audio !== audio) return;
       this.audioFailed = true;
+      this.stopPlaybackTime = null;
+      this.stopPlaybackState();
     });
     this.audio = audio;
     this.hasAudio = true;
@@ -532,24 +579,35 @@ export class SasayakiPlayer {
     });
   }
 
+  private stopPlaybackState() {
+    this.playGen++;
+    this.isPlaying = false;
+    this.releaseWakeLock();
+    clearInterval(this.ticker);
+    this.ticker = 0;
+  }
+
   private startPlayback() {
-    if (!this.audio) return;
-    this.audio.playbackRate = this.rate;
-    this.audio.play().catch(() => {});
+    if (!this.audio || this.disposed) return;
+    const audio = this.audio;
+    const playId = ++this.playGen;
+    audio.playbackRate = this.rate;
     this.isPlaying = true;
     this.hasPlayedOnce = true;
     this.acquireWakeLock();
     clearInterval(this.ticker);
     this.ticker = window.setInterval(() => this.tick(this.audio?.currentTime ?? 0), 125);
+    audio.play().catch(() => {
+      if (this.audio === audio && playId === this.playGen) {
+        this.stopPlaybackState();
+      }
+    });
   }
 
   private pausePlayback() {
     if (!this.audio) return;
     this.audio.pause();
-    this.isPlaying = false;
-    this.releaseWakeLock();
-    clearInterval(this.ticker);
-    this.ticker = 0;
+    this.stopPlaybackState();
   }
 
   private tick(seconds: number) {

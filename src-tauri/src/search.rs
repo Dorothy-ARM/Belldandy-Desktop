@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::LazyLock;
 
 use rbook::Epub;
 use rbook::epub::toc::EpubTocEntry;
@@ -58,24 +59,22 @@ fn chapter_labels(
     }
 }
 
+static RE_SEARCH_RT_RP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)<rt[^>]*>.*?</rt>|<rp[^>]*>.*?</rp>").unwrap());
+static RE_SEARCH_SCRIPT_STYLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)<script[^>]*>.*?</script>|<style[^>]*>.*?</style>").unwrap());
+static RE_SEARCH_BLOCK_BREAK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)<br[^>]*>|</(?:p|div|h[1-6]|li|blockquote|section|td|tr)>").unwrap()
+});
+static RE_SEARCH_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwrap());
+
 fn plain_text(html: &str) -> String {
-    let mut text = library::body(html).to_string();
-    for (pattern, replacement) in [
-        (r"(?s)<rt[^>]*>.*?</rt>|<rp[^>]*>.*?</rp>", ""),
-        (r"(?s)<script[^>]*>.*?</script>|<style[^>]*>.*?</style>", ""),
-        (
-            r"(?i)<br[^>]*>|</(?:p|div|h[1-6]|li|blockquote|section|td|tr)>",
-            "\n",
-        ),
-        (r"<[^>]+>", ""),
-        (r"&#[xX]?[0-9A-Fa-f]+;", ""),
-    ] {
-        text = Regex::new(pattern)
-            .unwrap()
-            .replace_all(&text, replacement)
-            .into_owned();
-    }
-    text.replace("&nbsp;", " ")
+    let s = RE_SEARCH_RT_RP.replace_all(library::body(html), "");
+    let s = RE_SEARCH_SCRIPT_STYLE.replace_all(&s, "");
+    let s = RE_SEARCH_BLOCK_BREAK.replace_all(&s, "\n");
+    let s = RE_SEARCH_TAG.replace_all(&s, "");
+    library::decode_numeric_entities(&s)
+        .replace("&nbsp;", " ")
         .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")

@@ -145,8 +145,138 @@ window.hoshiHighlights = {
     },
     
     applyHighlights(highlights) {
-        for (const h of highlights) {
-            this.wrapHighlight(h);
+        if (!highlights || !highlights.length) {
+            return;
+        }
+        // Single-pass O(N + M) restoration across the whole document instead of O(N * M) rescans
+        const items = highlights
+            .map((h) => ({
+                id: h.id,
+                color: h.color,
+                offset: h.offset,
+                length: window.hoshiReader.countRawChars(h.text),
+                end: h.offset + window.hoshiReader.countRawChars(h.text),
+                segments: [],
+            }))
+            .filter((item) => item.length > 0)
+            .sort((a, b) => a.offset - b.offset || a.end - b.end);
+
+        if (!items.length) {
+            return;
+        }
+
+        // Separate non-overlapping highlights (fast O(N+M) single pass) from rare overlapping ones
+        const primary = [];
+        const overlapping = [];
+        let lastEnd = -1;
+        for (const item of items) {
+            if (item.offset < lastEnd) {
+                overlapping.push(item);
+            } else {
+                primary.push(item);
+                lastEnd = item.end;
+            }
+        }
+
+        const maxEnd = primary.reduce((m, item) => Math.max(m, item.end), 0);
+        const active = [];
+        let nextIdx = 0;
+        let cursor = 0;
+        let node;
+        const walker = window.hoshiReader.createWalker();
+
+        while (cursor < maxEnd && (node = walker.nextNode())) {
+            const text = node.textContent;
+            const nodeLen = window.hoshiReader.countRawChars(text);
+            const nodeEnd = cursor + nodeLen;
+
+            // Fast-skip whole text nodes that don't intersect any active or upcoming highlight
+            while (nextIdx < primary.length && primary[nextIdx].end <= cursor) {
+                nextIdx++;
+            }
+            if (!active.length && (nextIdx >= primary.length || primary[nextIdx].offset >= nodeEnd)) {
+                cursor = nodeEnd;
+                continue;
+            }
+
+            let i = 0;
+            while (i < text.length && cursor < maxEnd) {
+                while (nextIdx < primary.length && primary[nextIdx].offset <= cursor) {
+                    if (primary[nextIdx].end > cursor) {
+                        active.push({ item: primary[nextIdx], seg: null });
+                    }
+                    nextIdx++;
+                }
+                const cp = text.codePointAt(i);
+                const next = i + (cp > 0xffff ? 2 : 1);
+
+                for (let k = active.length - 1; k >= 0; k--) {
+                    const slot = active[k];
+                    if (cursor >= slot.item.end) {
+                        if (slot.seg) {
+                            slot.item.segments.push(slot.seg);
+                            slot.seg = null;
+                        }
+                        active.splice(k, 1);
+                        continue;
+                    }
+                    if (!slot.seg || slot.seg.node !== node) {
+                        if (slot.seg) slot.item.segments.push(slot.seg);
+                        slot.seg = { node, start: i, end: next };
+                    } else {
+                        slot.seg.end = next;
+                    }
+                }
+                cursor += 1;
+                i = next;
+            }
+
+            for (const slot of active) {
+                if (slot.seg) {
+                    slot.item.segments.push(slot.seg);
+                    slot.seg = null;
+                }
+            }
+        }
+
+        for (const slot of active) {
+            if (slot.seg) {
+                slot.item.segments.push(slot.seg);
+            }
+        }
+
+        // Wrap non-overlapping segments in reverse document order (guaranteed safe offsets)
+        const allOps = [];
+        for (const item of primary) {
+            if (!item.segments.length) continue;
+            const entry = { color: item.color, offset: item.offset, length: item.length, wrappers: [] };
+            this.highlights.set(item.id, entry);
+            for (const seg of item.segments) {
+                allOps.push({ entry, seg });
+            }
+        }
+
+        const range = document.createRange();
+        for (let i = allOps.length - 1; i >= 0; i--) {
+            const { entry, seg } = allOps[i];
+            if (!seg.node.isConnected) continue;
+            const maxLen = seg.node.textContent.length;
+            if (seg.start > maxLen || seg.end > maxLen || seg.end <= seg.start) continue;
+            range.setStart(seg.node, seg.start);
+            range.setEnd(seg.node, seg.end);
+            const wrapper = document.createElement('span');
+            wrapper.className = `hoshi-highlight hoshi-highlight-${entry.color}`;
+            wrapper.appendChild(range.extractContents());
+            range.insertNode(wrapper);
+            entry.wrappers.push(wrapper);
+        }
+        for (const item of primary) {
+            const entry = this.highlights.get(item.id);
+            if (entry) entry.wrappers.reverse();
+        }
+        // Apply rare overlapping highlights cleanly on the updated DOM
+        for (const item of overlapping) {
+            this.wrapHighlight(item);
         }
         window.hoshiReader.buildNodeOffsets();
     },
