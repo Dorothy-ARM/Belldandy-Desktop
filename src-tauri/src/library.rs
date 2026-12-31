@@ -147,7 +147,7 @@ fn normalize_book_language(raw: &str) -> Option<String> {
     }
 }
 
-fn language_from_epub(epub: &Epub) -> Option<String> {
+pub fn language_from_epub(epub: &Epub) -> Option<String> {
     epub.metadata()
         .language()
         .and_then(|lang| normalize_book_language(lang.value()))
@@ -1070,27 +1070,37 @@ pub fn import_book(app: AppHandle, path: String) -> Result<BookMetadata, String>
     let folder = sanitize_file_name(&title);
     let root = books_dir(&app);
     let dir = folder_path(&root, &folder);
-    if load_metadata_at(&dir).is_some_and(|existing| existing.epub.is_some()) {
+    let existing = load_metadata_at(&dir);
+    if existing.as_ref().is_some_and(|meta| meta.epub.is_some()) {
         return Err(format!(
             "A book with the title \"{title}\" is already imported"
         ));
     }
+    let dir_existed = dir.exists();
     fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    if let Err(error) = fs::copy(&path, dir.join(&source_name)) {
-        fs::remove_dir_all(&dir).ok();
+
+    let epub_dest = dir.join(&source_name);
+    let epub_tmp = dir.join(format!(".import-{}.tmp", uuid::Uuid::new_v4().simple()));
+    if let Err(error) = fs::copy(&path, &epub_tmp) {
+        fs::remove_file(&epub_tmp).ok();
+        if !dir_existed {
+            fs::remove_dir_all(&dir).ok();
+        }
         return Err(error.to_string());
     }
 
-    let cover = find_cover_in_manifest(&epub).and_then(|entry| {
+    let previous_cover = existing.as_ref().and_then(|meta| meta.cover.clone());
+    let cover_payload = find_cover_in_manifest(&epub).and_then(|entry| {
         let resource = entry.resource();
-        let name = Path::new(resource.key().value()?).file_name()?.to_str()?;
+        let name = Path::new(resource.key().value()?).file_name()?.to_str()?.to_string();
         let bytes = entry.read_bytes().ok()?;
-        fs::remove_file(dir.join(ARCHIVED_COVER)).ok();
-        fs::write(dir.join(name), bytes).ok()?;
-        Some(relative_cover_path(&dir, name))
+        Some((name, bytes))
     });
+    let cover = cover_payload
+        .as_ref()
+        .map(|(name, _)| relative_cover_path(&dir, name))
+        .or(previous_cover);
 
-    let existing = load_metadata_at(&dir);
     let mut meta = BookMetadata::new(title, author, cover, folder.clone(), now_apple());
     meta.book_language = book_language;
     if let Some(existing) = &existing {
@@ -1104,11 +1114,31 @@ pub fn import_book(app: AppHandle, path: String) -> Result<BookMetadata, String>
     meta.shelves = existing
         .as_ref()
         .and_then(|existing| existing.shelves.clone());
-    meta.completed = existing.and_then(|existing| existing.completed);
+    meta.completed = existing.as_ref().and_then(|existing| existing.completed.clone());
 
-    let saved = save_metadata(&meta, &dir).and_then(|_| process_book_info(&epub, &dir));
-    if let Err(error) = saved {
-        fs::remove_dir_all(&dir).ok();
+    let commit_result: Result<(), String> = (|| {
+        process_book_info(&epub, &dir)?;
+        rename_retrying(&epub_tmp, &epub_dest).map_err(|error| error.to_string())?;
+        if let Some((name, bytes)) = &cover_payload {
+            let cover_tmp = dir.join(format!(".cover-{}.tmp", uuid::Uuid::new_v4().simple()));
+            if fs::write(&cover_tmp, bytes).is_ok() {
+                if rename_retrying(&cover_tmp, &dir.join(name)).is_ok() {
+                    fs::remove_file(dir.join(ARCHIVED_COVER)).ok();
+                } else {
+                    fs::remove_file(&cover_tmp).ok();
+                }
+            }
+        }
+        save_metadata(&meta, &dir)?;
+        Ok(())
+    })();
+    if let Err(error) = commit_result {
+        fs::remove_file(&epub_tmp).ok();
+        if !dir_existed {
+            fs::remove_dir_all(&dir).ok();
+        } else if let Some(old) = &existing {
+            save_metadata(old, &dir).ok();
+        }
         return Err(error);
     }
     crate::sync::storage::shared()

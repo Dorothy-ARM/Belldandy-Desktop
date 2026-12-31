@@ -77,9 +77,13 @@ const store = persisted<DictConfig>("dict.config", defaults);
 export const dictConfig = store.config;
 export const saveDictConfig = store.save;
 
-export function frequencySortDictionary() {
-  return dictConfig.useHachidori ? dictConfig.hachidoriFrequencySortDictionary : dictConfig.frequencySortDictionary;
+export function frequencySortDictionary(profile: "ja" | "en" = "ja") {
+  return profile === "ja" && dictConfig.useHachidori
+    ? dictConfig.hachidoriFrequencySortDictionary
+    : dictConfig.frequencySortDictionary;
 }
+
+let collapsedSeq = 0;
 
 export async function setHachidori() {
   await invoke("set_hachidori", {
@@ -89,13 +93,20 @@ export async function setHachidori() {
   await loadCollapsedDictionaries();
 }
 
-export async function loadCollapsedDictionaries() {
-  dictConfig.collapsedDictionaries = await invoke<string[]>("load_collapsed_dictionaries");
+export async function loadCollapsedDictionaries(profile?: "ja" | "en") {
+  const seq = ++collapsedSeq;
+  const titles = await invoke<string[]>("load_collapsed_dictionaries", {
+    profile: profile ?? null,
+  });
+  if (seq === collapsedSeq) {
+    dictConfig.collapsedDictionaries = titles;
+  }
 }
 
-export function saveCollapsedDictionaries() {
+export function saveCollapsedDictionaries(profile?: "ja" | "en") {
   invoke("save_collapsed_dictionaries", {
     titles: $state.snapshot(dictConfig.collapsedDictionaries),
+    profile: profile ?? null,
   });
 }
 

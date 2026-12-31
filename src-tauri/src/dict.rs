@@ -166,9 +166,8 @@ fn save_config(app: &AppHandle, profile: Profile, config: &DictConfig) -> Result
     profiles::save(&profile.dict_config(&app.state::<Profiles>().root), config)
 }
 
-fn collapsed_path(app: &AppHandle, hachidori: &Hachidori) -> PathBuf {
+fn collapsed_path_for(app: &AppHandle, profile: Profile, hachidori: &Hachidori) -> PathBuf {
     let profiles = app.state::<Profiles>();
-    let profile = profiles.current();
     profile.dict_dir(&profiles.root).join(if profile == Profile::Ja && hachidori.use_hachidori() {
         HACHIDORI_COLLAPSED_FILE
     } else {
@@ -177,9 +176,13 @@ fn collapsed_path(app: &AppHandle, hachidori: &Hachidori) -> PathBuf {
 }
 
 #[tauri::command]
-pub fn load_collapsed_dictionaries(app: AppHandle, hachidori: State<Hachidori>) -> Vec<String> {
-    read_json::<Vec<String>>(&collapsed_path(&app, &hachidori))
-        .unwrap_or_default()
+pub fn load_collapsed_dictionaries(
+    app: AppHandle,
+    hachidori: State<Hachidori>,
+    profile: Option<Profile>,
+) -> Vec<String> {
+    let profile = profile.unwrap_or_else(|| active(&app));
+    read_json::<Vec<String>>(&collapsed_path_for(&app, profile, &hachidori)).unwrap_or_default()
 }
 
 #[tauri::command]
@@ -187,14 +190,16 @@ pub fn save_collapsed_dictionaries(
     app: AppHandle,
     hachidori: State<Hachidori>,
     titles: Vec<String>,
+    profile: Option<Profile>,
 ) {
+    let profile = profile.unwrap_or_else(|| active(&app));
     let mut collapsed = Vec::new();
     for title in titles {
         if !collapsed.contains(&title) {
             collapsed.push(title);
         }
     }
-    profiles::save(&collapsed_path(&app, &hachidori), &collapsed).ok();
+    profiles::save(&collapsed_path_for(&app, profile, &hachidori), &collapsed).ok();
 }
 
 fn update_orders(config: &mut DictConfig) {
@@ -922,10 +927,35 @@ fn add_import_entry(
 }
 
 fn replace_directory(source: &Path, destination: &Path) -> Result<(), String> {
-    if destination.exists() {
-        fs::remove_dir_all(destination).map_err(|error| error.to_string())?;
+    let parent = destination
+        .parent()
+        .ok_or_else(|| "invalid dictionary destination".to_string())?;
+    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let staged = parent.join(format!(".stage-{token}"));
+    let backup = parent.join(format!(".prev-{token}"));
+    if let Err(error) = copy_directory(source, &staged) {
+        fs::remove_dir_all(&staged).ok();
+        return Err(error);
     }
-    copy_directory(source, destination)
+    let had_existing = destination.exists();
+    if had_existing
+        && let Err(error) = fs::rename(destination, &backup)
+    {
+        fs::remove_dir_all(&staged).ok();
+        return Err(error.to_string());
+    }
+    if let Err(error) = fs::rename(&staged, destination) {
+        if had_existing {
+            fs::rename(&backup, destination).ok();
+        }
+        fs::remove_dir_all(&staged).ok();
+        return Err(error.to_string());
+    }
+    if had_existing {
+        fs::remove_dir_all(&backup).ok();
+    }
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -1090,22 +1120,55 @@ fn install_updated_dictionary(
             ));
         }
     }
-    let mut written: Vec<PathBuf> = Vec::new();
-    for (kind, folder) in folders {
-        let destination = root.join(kind.directory()).join(new);
-        if let Err(error) = replace_directory(imported, &destination) {
-            for path in &written {
-                fs::remove_dir_all(path).ok();
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let mut staged: Vec<(PathBuf, PathBuf, PathBuf, Option<PathBuf>)> = Vec::new();
+    for (index, (kind, folder)) in folders.iter().enumerate() {
+        let dir = root.join(kind.directory());
+        let stage = dir.join(format!(".update-stage-{token}-{index}"));
+        if let Err(error) = copy_directory(imported, &stage) {
+            fs::remove_dir_all(&stage).ok();
+            for (prev_stage, _, _, _) in &staged {
+                fs::remove_dir_all(prev_stage).ok();
             }
             return Err(error);
         }
-        if folder != new {
-            written.push(destination);
-        }
+        let destination = dir.join(new);
+        let old = dir.join(folder);
+        let backup = dir.join(format!(".update-prev-{token}-{index}"));
+        staged.push((stage, destination, backup, old.exists().then_some(old)));
     }
-    for (kind, folder) in folders {
-        if folder != new {
-            fs::remove_dir_all(root.join(kind.directory()).join(folder)).ok();
+    let mut swapped: Vec<(PathBuf, PathBuf, Option<PathBuf>)> = Vec::new();
+    for (stage, destination, backup, old) in staged {
+        if let Some(old_path) = &old
+            && let Err(error) = fs::rename(old_path, &backup)
+        {
+            fs::remove_dir_all(&stage).ok();
+            for (dest, prev_backup, prev_old) in swapped.into_iter().rev() {
+                fs::remove_dir_all(&dest).ok();
+                if let Some(prev_old) = prev_old {
+                    fs::rename(&prev_backup, &prev_old).ok();
+                }
+            }
+            return Err(error.to_string());
+        }
+        if let Err(error) = fs::rename(&stage, &destination) {
+            if let Some(old_path) = &old {
+                fs::rename(&backup, old_path).ok();
+            }
+            fs::remove_dir_all(&stage).ok();
+            for (dest, prev_backup, prev_old) in swapped.into_iter().rev() {
+                fs::remove_dir_all(&dest).ok();
+                if let Some(prev_old) = prev_old {
+                    fs::rename(&prev_backup, &prev_old).ok();
+                }
+            }
+            return Err(error.to_string());
+        }
+        swapped.push((destination, backup, old));
+    }
+    for (_, backup, old) in swapped {
+        if old.is_some() {
+            fs::remove_dir_all(&backup).ok();
         }
     }
     Ok(())

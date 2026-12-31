@@ -98,7 +98,7 @@ export class StatisticsModel {
   books = $derived.by(() => {
     if (this.languageFilter === "all") return this.allBooks;
     return this.allBooks.filter((book) => {
-      const lang = (this.bookLanguages[book.id] ?? "").toLowerCase();
+      const lang = (book.bookLanguage ?? this.bookLanguages[book.id] ?? "").toLowerCase();
       if (this.languageFilter === "en") return lang.startsWith("en");
       return !lang.startsWith("en");
     });

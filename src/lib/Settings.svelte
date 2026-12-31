@@ -187,6 +187,7 @@
         clientSecret: oauthClientSecretDraft,
       });
       oauthClientSecretDraft = "";
+      syncAuthenticated = await invoke<boolean>("sync_authenticated");
       oauthSavedHint = () => t("已保存到系统凭据库，现在可以点击连接 Google Drive", "Saved to keyring. You can now connect Google Drive.");
     } catch (e) {
       await message(uiError(e), { title: t("凭据错误", "Error"), kind: "error" });
@@ -196,10 +197,15 @@
   }
 
   async function clearOAuthConfig() {
-    oauthConfig = await invoke<OAuthConfigInfo>("sync_oauth_config_clear");
-    oauthClientIdDraft = oauthConfig.clientId;
-    oauthClientSecretDraft = "";
-    oauthSavedHint = () => t("已清除自定义凭据", "Custom credentials cleared.");
+    try {
+      oauthConfig = await invoke<OAuthConfigInfo>("sync_oauth_config_clear");
+      oauthClientIdDraft = oauthConfig.clientId;
+      oauthClientSecretDraft = "";
+      syncAuthenticated = await invoke<boolean>("sync_authenticated");
+      oauthSavedHint = () => t("已清除自定义凭据", "Custom credentials cleared.");
+    } catch (e) {
+      await message(uiError(e), { title: t("凭据错误", "Error"), kind: "error" });
+    }
   }
 
   refreshSyncStatus();
@@ -386,8 +392,9 @@
   let downloadingStrokeOrderFont = $state(false);
   let hachidoriDictionaries = $state<DictionaryLists | null>(null);
   let connectingHachidori = $state(false);
+  const effectiveHachidori = $derived(activeProfile.id === "ja" && dictConfig.useHachidori);
   const shownDictionaries = $derived(
-    dictConfig.useHachidori
+    effectiveHachidori
       ? (hachidoriDictionaries ?? { term: [], frequency: [], pitch: [], kanji: [] })
       : dictionaries,
   );
@@ -400,12 +407,12 @@
   );
 
   $effect(() => {
-    if (tab && dictConfig.useHachidori) refreshHachidori();
+    if (tab && effectiveHachidori) refreshHachidori();
   });
 
   $effect(() => {
     const unlisten = listen("hachidori://changed", () => {
-      if (dictConfig.useHachidori) refreshHachidori();
+      if (effectiveHachidori) refreshHachidori();
     });
     return () => {
       unlisten.then((fn) => fn());
@@ -413,9 +420,10 @@
   });
 
   $effect(() => {
-    activeProfile.id;
+    const profile = activeProfile.id;
     refresh();
     loadAnki();
+    loadCollapsedDictionaries(profile);
   });
 
   $effect(() => {
@@ -472,12 +480,12 @@
   }
 
   function setFrequencySortDictionary(title: string) {
-    if (dictConfig.useHachidori) dictConfig.hachidoriFrequencySortDictionary = title;
+    if (effectiveHachidori) dictConfig.hachidoriFrequencySortDictionary = title;
     else dictConfig.frequencySortDictionary = title;
   }
 
   function changeFrequencySortOrder() {
-    if (usesFrequencyDictionary && !frequencyTitles.includes(frequencySortDictionary())) {
+    if (usesFrequencyDictionary && !frequencyTitles.includes(frequencySortDictionary(activeProfile.id))) {
       setFrequencySortDictionary(frequencyTitles[0] ?? "");
     }
     saveDictConfig();
@@ -740,7 +748,7 @@
 
   let selectedFormatId = $state<string | null>(null);
   const cardFormats = $derived(
-    (dictConfig.useHachidori ? anki?.hachidoriCardFormats : anki?.cardFormats) ?? [],
+    (effectiveHachidori ? anki?.hachidoriCardFormats : anki?.cardFormats) ?? [],
   );
   const activeFormat = $derived(
     cardFormats.find((f) => f.id === selectedFormatId) ?? cardFormats[0] ?? null,
@@ -876,7 +884,7 @@
     if (at >= 0) list.splice(at, 1);
     else list.push(title);
     saveDictConfig();
-    saveCollapsedDictionaries();
+    saveCollapsedDictionaries(activeProfile.id);
   }
 
   function deleteAudioSource(url: string) {
@@ -1084,7 +1092,7 @@
           <div class="card-body gap-4">
             <div class="flex items-center justify-between">
               <h2 class="card-title text-base">{t("词典", "Dictionaries")}</h2>
-              {#if !dictConfig.useHachidori}
+              {#if !effectiveHachidori}
                 <button
                   class="btn btn-neutral btn-sm btn-square"
                   title={t("导入词典", "Import dictionaries")} onclick={importZip}
@@ -1095,43 +1103,45 @@
               {/if}
             </div>
 
-            <div class="flex items-center justify-between gap-4">
-              <span class="text-sm">
-                {t("使用", "Use")}
-                <button
-                  class="link"
-                  onclick={() => invoke("open_external", { url: "https://github.com/bee-san/hachidori-anki" })}
-                >{t("Hachidori 中继", "Hachidori Relay")}</button>
-              </span>
-              <input
-                type="checkbox"
-                class="toggle toggle-primary toggle-sm"
-                bind:checked={dictConfig.useHachidori}
-                onchange={changeUseHachidori}
-              />
-            </div>
-            {#if dictConfig.useHachidori}
-              <div class="grid gap-1.5">
-                <div class="flex items-center justify-between gap-3">
-                  <label class="text-sm font-medium" for="hachidori-address">{t("地址", "Address")}</label>
-                  <span class="text-xs text-base-content/60">
-                    {connectingHachidori ? t("正在连接", "Connecting") : hachidoriDictionaries ? t("已连接", "Connected") : t("未连接", "Not connected")}
-                  </span>
-                </div>
-                <div class="join w-full">
-                  <input
-                    id="hachidori-address"
-                    type="text"
-                    class="input join-item w-full"
-                    placeholder="127.0.0.1"
-                    bind:value={dictConfig.hachidoriAddress}
-                    onchange={saveDictConfig}
-                  />
-                  <button class="btn join-item" onclick={connectHachidori} disabled={connectingHachidori}>
-                    {t("连接", "Connect")}
-                  </button>
-                </div>
+            {#if activeProfile.id === "ja"}
+              <div class="flex items-center justify-between gap-4">
+                <span class="text-sm">
+                  {t("使用", "Use")}
+                  <button
+                    class="link"
+                    onclick={() => invoke("open_external", { url: "https://github.com/bee-san/hachidori-anki" })}
+                  >{t("Hachidori 中继", "Hachidori Relay")}</button>
+                </span>
+                <input
+                  type="checkbox"
+                  class="toggle toggle-primary toggle-sm"
+                  bind:checked={dictConfig.useHachidori}
+                  onchange={changeUseHachidori}
+                />
               </div>
+              {#if effectiveHachidori}
+                <div class="grid gap-1.5">
+                  <div class="flex items-center justify-between gap-3">
+                    <label class="text-sm font-medium" for="hachidori-address">{t("地址", "Address")}</label>
+                    <span class="text-xs text-base-content/60">
+                      {connectingHachidori ? t("正在连接", "Connecting") : hachidoriDictionaries ? t("已连接", "Connected") : t("未连接", "Not connected")}
+                    </span>
+                  </div>
+                  <div class="join w-full">
+                    <input
+                      id="hachidori-address"
+                      type="text"
+                      class="input join-item w-full"
+                      placeholder="127.0.0.1"
+                      bind:value={dictConfig.hachidoriAddress}
+                      onchange={saveDictConfig}
+                    />
+                    <button class="btn join-item" onclick={connectHachidori} disabled={connectingHachidori}>
+                      {t("连接", "Connect")}
+                    </button>
+                  </div>
+                </div>
+              {/if}
             {/if}
 
             {#if shownDictionaries.kanji.length > 0}
@@ -1162,7 +1172,7 @@
 
             {#if visible.length === 0}
               <div class="h-10 rounded-box border border-base-300"></div>
-            {:else if dictConfig.useHachidori}
+            {:else if effectiveHachidori}
               <ul class="list rounded-box border border-base-300 text-base-content/50">
                 {#each visible as dict (dict.fileName)}
                   <li class="list-row items-center">
@@ -1216,7 +1226,7 @@
               </ul>
             {/if}
 
-            {#if dictConfig.useHachidori && hachidoriDictionaries}
+            {#if effectiveHachidori && hachidoriDictionaries}
               <p class="text-xs text-base-content/60">{t("可在 Hachidori 中管理词典。", "You can configure your dictionaries in Hachidori.")}</p>
             {/if}
 
@@ -1229,7 +1239,7 @@
           </div>
         </div>
 
-        {#if updatableTitles.length > 0 && !dictConfig.useHachidori}
+        {#if updatableTitles.length > 0 && !effectiveHachidori}
           <SettingsSection title={t("更新", "Updates")}>
             <SettingToggle
               label={t("自动更新", "Update Automatically")}
@@ -1302,7 +1312,7 @@
             <SettingRow label={t("词频词典", "Frequency Dictionary")}>
               <select
                 class="select select-sm max-w-64"
-                bind:value={frequencySortDictionary, setFrequencySortDictionary}
+                bind:value={() => frequencySortDictionary(activeProfile.id), setFrequencySortDictionary}
                 onchange={saveDictConfig}
               >
                 {#each frequencyTitles as title (title)}

@@ -939,6 +939,7 @@ async function mineEntry(expression, reading, frequencies, pitches, rules, match
         pitchPositions,
         pitchCategories,
         pitchAccentGraphs,
+        pitches: JSON.stringify(pitches || []),
         popupSelectionText: effectiveSelectionText,
         selectedSense,
         audio,
@@ -2146,6 +2147,7 @@ function snapshot() {
         navigationIndex,
         lookupEntries: window.lookupEntries,
         entryCount: window.entryCount,
+        selectedSenses: { ...(window.belldandySelectedSenses || {}) },
     };
 }
 
@@ -2159,7 +2161,7 @@ function restore(s) {
     audioUrls = {};
     audioLists = {};
     selectedDictionaries = {};
-    window.belldandySelectedSenses = {};
+    window.belldandySelectedSenses = { ...(s.selectedSenses || {}) };
     document.getElementById('bd-sense-dir-overlay')?.remove();
     requestAnimationFrame(reportButtonRects);
     requestAnimationFrame(() => {
@@ -2358,21 +2360,21 @@ window.renderPopup = function() {
         const glossaryStyle = document.createElement('style');
         glossaryStyle.id = 'popup-compact-glossaries';
         glossaryStyle.textContent = `
-            ul[data-sc-content="glossary"],
-            ol[data-sc-content="glossary"],
-            .glossary-list {
+            body:not([data-profile="en"]) ul[data-sc-content="glossary"],
+            body:not([data-profile="en"]) ol[data-sc-content="glossary"],
+            body:not([data-profile="en"]) .glossary-list {
                 list-style: none;
                 padding-left: 0;
                 margin: 0;
             }
-            ul[data-sc-content="glossary"] > li,
-            ol[data-sc-content="glossary"] > li,
-            .glossary-list > li {
+            body:not([data-profile="en"]) ul[data-sc-content="glossary"] > li,
+            body:not([data-profile="en"]) ol[data-sc-content="glossary"] > li,
+            body:not([data-profile="en"]) .glossary-list > li {
                 display: inline;
             }
-            ul[data-sc-content="glossary"] > li:not(:last-child)::after,
-            ol[data-sc-content="glossary"] > li:not(:last-child)::after,
-            .glossary-list > li:not(:last-child)::after {
+            body:not([data-profile="en"]) ul[data-sc-content="glossary"] > li:not(:last-child)::after,
+            body:not([data-profile="en"]) ol[data-sc-content="glossary"] > li:not(:last-child)::after,
+            body:not([data-profile="en"]) .glossary-list > li:not(:last-child)::after {
                 content: " | ";
                 opacity: 0.6;
             }
@@ -2425,11 +2427,16 @@ window.renderPopup = function() {
             return;
         }
         const pressed = window.pressedSelection;
-        const hit = pressed && window.hoshiSelection.getCharacterAtPoint(e.clientX, e.clientY);
+        const hit = pressed && window.hoshiSelection.resolveLookupStart(
+            window.hoshiSelection.getCharacterAtPoint(e.clientX, e.clientY),
+        );
         if (hit && hit.node === pressed.startNode && hit.offset === pressed.startOffset) {
             return;
         }
-        const selected = window.hoshiSelection?.selectText(e.clientX, e.clientY, window.scanLength);
+        const maxScan = window.hoshiContentLanguage === 'en'
+            ? Math.max(window.scanLength || 16, 48)
+            : window.scanLength;
+        const selected = window.hoshiSelection?.selectText(e.clientX, e.clientY, maxScan);
         if (!selected) {
             webkit.messageHandlers.tapOutside.postMessage(null);
         }

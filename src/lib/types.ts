@@ -94,6 +94,7 @@ export type BookStatistics = {
   title: string;
   cover: boolean;
   isDeleted: boolean;
+  bookLanguage?: string | null;
   days: ReadingDay[];
 };
 
@@ -188,6 +189,7 @@ export type BookDocument = {
   title: string;
   spine: string[];
   toc: TocItem[];
+  bookLanguage?: string | null;
 };
 
 export type LookupEntry = Record<string, unknown> & { matched: string };

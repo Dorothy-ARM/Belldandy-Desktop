@@ -50,9 +50,9 @@
     return invoke<LookupResponse>("lookup", {
       text,
       maxResults: dictConfig.maxResults,
-      scanLength: dictConfig.scanLength,
+      scanLength: activeProfile.id === "en" ? Math.max(dictConfig.scanLength, 48) : dictConfig.scanLength,
       frequencySortOrder: dictConfig.frequencySortOrder,
-      frequencySortDictionary: frequencySortDictionary(),
+      frequencySortDictionary: frequencySortDictionary(activeProfile.id),
     });
   }
 

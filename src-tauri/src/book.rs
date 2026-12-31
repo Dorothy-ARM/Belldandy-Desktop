@@ -13,10 +13,12 @@ use crate::library::{self, normalize_resource_key};
 pub struct OpenBook(pub Mutex<Option<(String, Epub)>>);
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BookDocument {
     pub title: String,
     pub spine: Vec<String>,
     pub toc: Vec<TocItem>,
+    pub book_language: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -86,8 +88,14 @@ pub fn open_book(
     }
     let mut metadata = library::load_metadata_at(&root).unwrap();
     metadata.last_access = library::now_apple();
+    if metadata.book_language.is_none() {
+        metadata.book_language = library::language_from_epub(&epub);
+    }
+    let resolved_lang = metadata.book_language.clone();
     library::save_metadata(&metadata, &root).ok();
 
+    let mut document = document;
+    document.book_language = resolved_lang;
     *state.0.lock().unwrap() = Some((id, epub));
     Ok(document)
 }
@@ -111,7 +119,12 @@ fn book_document(epub: &Epub) -> BookDocument {
         collect_toc(&root, &spine, &library::ruby_toc_labels(epub), 0, &mut toc);
     }
 
-    BookDocument { title, spine, toc }
+    BookDocument {
+        title,
+        spine,
+        toc,
+        book_language: library::language_from_epub(epub),
+    }
 }
 
 #[tauri::command(async)]

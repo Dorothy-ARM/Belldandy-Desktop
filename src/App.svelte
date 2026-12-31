@@ -171,12 +171,13 @@
 
   async function openBook(id: string, skipSyncOnOpen = false) {
     const book = books.find((b) => b.id === id)!;
-    const autoProfile = profileForBookLanguage(book.bookLanguage);
+    const fullscreen = readerConfig.openInFullscreen ? enterFullscreen() : null;
+    const document = await invoke<BookDocument>("open_book", { id });
+    const resolvedLanguage = book.bookLanguage ?? document.bookLanguage ?? null;
+    const autoProfile = profileForBookLanguage(resolvedLanguage);
     if (autoProfile) {
       await switchProfile(autoProfile);
     }
-    const fullscreen = readerConfig.openInFullscreen ? enterFullscreen() : null;
-    const document = await invoke<BookDocument>("open_book", { id });
     const bookInfo = await invoke<BookInfo>("load_book_info", { id });
     const bookmark = await invoke<Bookmark | null>("load_bookmark", { id });
     const savedHighlights = await invoke<BookHighlight[]>("load_highlights", { id });
@@ -192,7 +193,7 @@
       bookInfo,
       bookmark,
       completed: isCompleted(book),
-      bookLanguage: book.bookLanguage ?? null,
+      bookLanguage: resolvedLanguage,
       skipSyncOnOpen,
     };
   }

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { loadCollapsedDictionaries } from "./dictConfig.svelte";
 
 export type ProfileId = "ja" | "en";
 
@@ -16,6 +17,7 @@ export async function initProfile(): Promise<ProfileId> {
     listen<string>("belldandy://profile-changed", ({ payload }) => {
       if (payload === "ja" || payload === "en") {
         activeProfile.id = payload;
+        void loadCollapsedDictionaries(payload);
       }
     });
   }
@@ -28,6 +30,7 @@ export async function initProfile(): Promise<ProfileId> {
     // keep default
   }
   activeProfile.ready = true;
+  await loadCollapsedDictionaries(activeProfile.id).catch(() => {});
   return activeProfile.id;
 }
 
@@ -37,6 +40,7 @@ export async function switchProfile(next: ProfileId): Promise<ProfileId> {
   if (applied === "ja" || applied === "en") {
     activeProfile.id = applied;
     activeProfile.ready = true;
+    await loadCollapsedDictionaries(applied).catch(() => {});
   }
   return activeProfile.id;
 }

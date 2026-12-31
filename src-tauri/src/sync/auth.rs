@@ -70,24 +70,46 @@ pub fn get_oauth_config() -> OAuthConfigInfo {
     }
 }
 
-pub fn save_oauth_config(client_id: &str, client_secret: &str) -> Result<OAuthConfigInfo, String> {
+pub async fn save_oauth_config(
+    client_id: &str,
+    client_secret: &str,
+) -> Result<OAuthConfigInfo, String> {
     let id = client_id.trim();
     if !RE_CLIENT_ID.is_match(id) {
         return Err("Client ID 格式无效，应为 xxx.apps.googleusercontent.com".to_string());
     }
     let secret = client_secret.trim();
-    save_token("customClientId", id)?;
+    let (previous_id, previous_secret) = resolved_credentials();
+    let same_client = previous_id == id;
+    if secret.is_empty() && (!same_client || previous_secret.is_empty()) {
+        return Err("更换 Client ID 时必须同时填写对应的 Client Secret".to_string());
+    }
+    let client_changed = previous_id != id;
     if !secret.is_empty() {
         save_token("customClientSecret", secret)?;
+    }
+    save_token("customClientId", id)?;
+    if client_changed {
+        manager::stop().await;
+        clear_tokens();
     }
     Ok(get_oauth_config())
 }
 
-pub fn clear_oauth_config() -> OAuthConfigInfo {
+pub async fn clear_oauth_config() -> Result<OAuthConfigInfo, String> {
+    let (previous_id, _) = resolved_credentials();
     for key in ["customClientId", "customClientSecret"] {
-        entry(key).delete_credential().ok();
+        match entry(key).delete_credential() {
+            Ok(()) | Err(keyring_core::Error::NoEntry) => {}
+            Err(error) => return Err(format!("Failed to clear {key}: {error}")),
+        }
     }
-    get_oauth_config()
+    let (next_id, _) = resolved_credentials();
+    if previous_id != next_id {
+        manager::stop().await;
+        clear_tokens();
+    }
+    Ok(get_oauth_config())
 }
 
 static RE_CLIENT_ID: LazyLock<Regex> =
@@ -121,7 +143,7 @@ fn save_token(key: &str, value: &str) -> Result<(), String> {
 }
 
 pub fn clear_tokens() {
-    for key in ["accessToken", "refreshToken", "clientId"] {
+    for key in ["accessToken", "refreshToken", "clientId", "tokenClientId"] {
         entry(key).delete_credential().ok();
     }
 }
@@ -131,7 +153,19 @@ fn not_authenticated() -> String {
 }
 
 pub fn is_authenticated() -> bool {
-    get_token("accessToken").is_some() && get_token("refreshToken").is_some()
+    if get_token("accessToken").is_none() || get_token("refreshToken").is_none() {
+        return false;
+    }
+    let (current_id, _) = resolved_credentials();
+    if current_id.is_empty() {
+        return false;
+    }
+    if let Some(bound_id) = get_token("tokenClientId")
+        && bound_id != current_id
+    {
+        return false;
+    }
+    true
 }
 
 pub fn access_token() -> Result<String, String> {
@@ -193,12 +227,17 @@ async fn authorize() -> Result<(), String> {
         ));
     }
     let tokens: TokenResponse = response.json().await.map_err(|e| e.to_string())?;
-    clear_tokens();
-    save_token("accessToken", &tokens.access_token)?;
     let refresh = tokens
         .refresh_token
         .ok_or("Google did not return a refresh token")?;
-    save_token("refreshToken", &refresh)?;
+    clear_tokens();
+    if let Err(error) = save_token("accessToken", &tokens.access_token)
+        .and_then(|_| save_token("refreshToken", &refresh))
+        .and_then(|_| save_token("tokenClientId", &client_id))
+    {
+        clear_tokens();
+        return Err(error);
+    }
     manager::reset_cursor().map_err(|error| error.to_string())
 }
 
@@ -257,9 +296,17 @@ fn wait_for_code(listener: TcpListener, state: &str) -> Result<String, String> {
     loop {
         match listener.accept() {
             Ok((mut stream, _)) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err("No callback URL received".to_string());
+                }
                 stream.set_nonblocking(false).ok();
+                stream
+                    .set_read_timeout(Some(remaining.min(Duration::from_secs(10))))
+                    .ok();
                 let mut line = String::new();
-                if BufReader::new(&stream).read_line(&mut line).is_err() {
+                let mut limited = std::io::Read::take(&stream, 8192);
+                if BufReader::new(&mut limited).read_line(&mut line).is_err() {
                     continue;
                 }
                 let query = line
@@ -289,7 +336,7 @@ fn wait_for_code(listener: TcpListener, state: &str) -> Result<String, String> {
                     respond(
                         &mut stream,
                         200,
-                        "<html><meta charset=\"utf-8\"><body>授权成功，现在可以关闭此页面并返回 Belldandy。</body></html>",
+                        "<html><meta charset=\"utf-8\"><body>已收到授权响应，请返回 Belldandy 完成登录。</body></html>",
                     );
                     return Ok(code.clone());
                 }

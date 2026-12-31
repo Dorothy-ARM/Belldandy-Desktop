@@ -631,18 +631,27 @@ impl SyncStorage {
         metadata.completed = book.completed.clone();
         if !book.deleted {
             metadata.shelves = Some(book.shelves.clone());
-            if let Some(published) = book.files.get(&SyncFileType::Epub)
-                && published.value.is_none()
-                && old_record
+            if let Some(published) = book.files.get(&SyncFileType::Epub) {
+                let local_source = old_record
                     .as_ref()
                     .and_then(|record| record.sources.get(&SyncFileType::Epub))
                     .copied()
-                    .unwrap_or(i64::MIN)
-                    < published.modified
-                && let Some(epub) = metadata.epub.take()
-            {
-                library::delete(&epub_url(&root, &epub))?;
-                library::delete(&root.join(SASAYAKI_TRANSCRIPT))?;
+                    .unwrap_or(i64::MIN);
+                let prev_remote_epub = old_record
+                    .as_ref()
+                    .and_then(|record| record.files.get(&SyncFileType::Epub));
+                let removed_remotely =
+                    published.value.is_none() && local_source < published.modified;
+                let superseded_remotely = published.value.is_some()
+                    && local_source < published.modified
+                    && prev_remote_epub
+                        .is_some_and(|prev| prev.modified < published.modified && prev.value != published.value);
+                if (removed_remotely || superseded_remotely)
+                    && let Some(epub) = metadata.epub.take()
+                {
+                    library::delete(&epub_url(&root, &epub))?;
+                    library::delete(&root.join(SASAYAKI_TRANSCRIPT))?;
+                }
             }
             if let Some(bookmark) = &book.bookmark {
                 metadata.last_access = metadata

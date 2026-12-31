@@ -417,6 +417,51 @@ window.hoshiSelection = {
         return { sentence: sliced.trim(), clozeOffset };
     },
     
+    resolveLookupStart(rawHit) {
+        if (!rawHit) {
+            return null;
+        }
+        if (!this.isEnglishMode()) {
+            return rawHit;
+        }
+        let node = rawHit.node;
+        let offset = rawHit.offset;
+        const initialText = node.textContent || '';
+        if (/\s/.test(initialText[offset] || '')) {
+            return null;
+        }
+        const container = this.findParagraph(node) || document.body;
+        const walker = this.createWalker(container);
+        walker.currentNode = node;
+        while (true) {
+            const txt = node.textContent || '';
+            while (offset > 0 && this.isEnglishWordChar(txt[offset - 1])) {
+                offset--;
+            }
+            if (offset > 0) {
+                break;
+            }
+            const prev = walker.previousNode();
+            if (!prev) {
+                break;
+            }
+            const prevText = prev.textContent || '';
+            if (!prevText.length || !this.isEnglishWordChar(prevText[prevText.length - 1])) {
+                break;
+            }
+            node = prev;
+            offset = prevText.length;
+        }
+        const txt = node.textContent || '';
+        while (offset < txt.length && /^['’\-]$/.test(txt[offset])) {
+            offset++;
+        }
+        if (offset >= txt.length) {
+            return null;
+        }
+        return { node, offset };
+    },
+
     selectText(x, y, maxLength, scanLinks = false) {
         const el = document.elementFromPoint(x, y);
         if (!scanLinks && el?.closest('a')) {
@@ -433,28 +478,10 @@ window.hoshiSelection = {
             return 'furigana';
         }
         
-        const rawHit = this.getCharacterAtPoint(x, y);
+        const hit = this.resolveLookupStart(this.getCharacterAtPoint(x, y));
         
-        if (!rawHit) {
+        if (!hit) {
             return null;
-        }
-
-        let hit = rawHit;
-        if (this.isEnglishMode()) {
-            // Rewind to the start of the English word (supporting contractions & hyphenated words).
-            let node = rawHit.node;
-            let offset = rawHit.offset;
-            const txt = node.textContent || '';
-            if (/\s/.test(txt[offset] || '')) {
-                return null;
-            }
-            while (offset > 0 && this.isEnglishWordChar(txt[offset - 1])) {
-                offset--;
-            }
-            while (offset < txt.length && /^['’\-]$/.test(txt[offset])) {
-                offset++;
-            }
-            hit = { node, offset };
         }
 
         if (this.selection &&

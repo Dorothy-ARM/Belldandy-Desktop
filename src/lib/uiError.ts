@@ -33,8 +33,20 @@ export function uiError(error: unknown): string {
   if (raw === "Client ID 格式无效，应为 xxx.apps.googleusercontent.com") {
     return t("Client ID 格式无效，应为 xxx.apps.googleusercontent.com", "Invalid Client ID. Expected xxx.apps.googleusercontent.com.");
   }
+  if (raw === "更换 Client ID 时必须同时填写对应的 Client Secret") {
+    return t("更换 Client ID 时必须同时填写对应的 Client Secret。", "Enter the matching Client Secret when changing the Client ID.");
+  }
   if (raw === "请先在同步设置中填写你的 Google Cloud Desktop OAuth Client ID 与 Secret") {
     return t("请先在同步设置中填写 Google Cloud 桌面应用的 OAuth 客户端 ID 和密钥。", "Enter the Google Cloud desktop OAuth Client ID and Client Secret in Syncing first.");
+  }
+  if (raw === "Backup archive is empty") {
+    return t("备份压缩包为空。", raw);
+  }
+  if (raw === "Backup archive is for Dictionaries, not Books") {
+    return t("所选文件是词典备份，无法用于恢复书籍。", raw);
+  }
+  if (raw === "Backup archive is for Books, not Dictionaries") {
+    return t("所选文件是书籍备份，无法用于恢复词典。", raw);
   }
   if (Object.hasOwn(messages, raw)) return t(messages[raw], raw);
   const translated = raw

@@ -237,6 +237,8 @@ pub fn archive(app: &AppHandle, book: &BookMetadata) -> Result<(), String> {
         book.last_access,
     );
     metadata.modified = book.modified;
+    metadata.series = book.series.clone();
+    metadata.preserve_belldandy_fields(book);
     metadata.character_count = book.character_count.or_else(|| {
         library::read_json::<library::BookInfo>(&root.join(library::BOOKINFO_FILE))
             .map(|info| info.character_count as i64)
@@ -256,12 +258,21 @@ pub fn restore(app: &AppHandle, folder: &str) -> Result<(), String> {
     let sessions = SyncBook::merge_records(&load(&root), &load(&archived));
     crate::sync::storage::save_json(root.join(STATISTICS_FILE), sessions)
         .map_err(|error| error.to_string())?;
-    if let Some(mut metadata) = library::load_metadata_at(&root)
-        && let Some(completed) =
-            library::load_metadata_at(&archived).and_then(|archived| archived.completed)
-    {
-        metadata.completed = Timestamped::newest_option(&metadata.completed, &Some(completed));
-        library::save_metadata(&metadata, &root)?;
+    if let (Some(mut metadata), Some(archived_meta)) = (
+        library::load_metadata_at(&root),
+        library::load_metadata_at(&archived),
+    ) {
+        let before = metadata.clone();
+        if let Some(completed) = archived_meta.completed.clone() {
+            metadata.completed = Timestamped::newest_option(&metadata.completed, &Some(completed));
+        }
+        if metadata.series.is_none() {
+            metadata.series = archived_meta.series.clone();
+        }
+        metadata.preserve_belldandy_fields(&archived_meta);
+        if metadata != before {
+            library::save_metadata(&metadata, &root)?;
+        }
     }
     fs::remove_dir_all(&archived).map_err(|error| error.to_string())
 }
@@ -310,6 +321,7 @@ pub struct BookStatistics {
     pub title: String,
     pub cover: bool,
     pub is_deleted: bool,
+    pub book_language: Option<String>,
     pub days: Vec<ReadingDay>,
 }
 
@@ -338,6 +350,7 @@ fn book_statistics(
         title: library::display_title(book),
         cover: book.cover.is_some(),
         is_deleted,
+        book_language: book.book_language.clone(),
         days,
     })
 }

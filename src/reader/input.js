@@ -307,7 +307,9 @@ window.hoshiInput = (function () {
             return;
         }
 
-        const hit = pressedSelection && window.hoshiSelection.getCharacterAtPoint(e.clientX, e.clientY);
+        const hit = pressedSelection && window.hoshiSelection.resolveLookupStart(
+            window.hoshiSelection.getCharacterAtPoint(e.clientX, e.clientY),
+        );
         const repeated = hit &&
             hit.node === pressedSelection.startNode &&
             hit.offset === pressedSelection.startOffset;

@@ -513,7 +513,13 @@ async fn upload_file(key: &str, file_type: SyncFileType, listing: &Listing) -> S
         return Ok(());
     };
     let file_name: String = url.file_name().unwrap().to_string_lossy().nfc().collect();
+    let previous_epub = record
+        .files
+        .get(&SyncFileType::Epub)
+        .and_then(|reference| reference.value.as_deref());
     let name = if file_type == SyncFileType::Sasayaki {
+        format!("{source}-{file_name}")
+    } else if file_type == SyncFileType::Epub && previous_epub.is_some() {
         format!("{source}-{file_name}")
     } else {
         file_name
@@ -625,6 +631,13 @@ async fn download_file(
         tauri::async_runtime::spawn_blocking(move || {
             if let Ok(epub) = rbook::Epub::open(&destination) {
                 library::process_book_info(&epub, &root).ok();
+                if let Some(mut metadata) = library::load_metadata_at(&root)
+                    && metadata.book_language.is_none()
+                    && let Some(lang) = library::language_from_epub(&epub)
+                {
+                    metadata.book_language = Some(lang);
+                    library::save_metadata(&metadata, &root).ok();
+                }
             }
         })
         .await

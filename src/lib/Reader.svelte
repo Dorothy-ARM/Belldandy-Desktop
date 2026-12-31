@@ -293,7 +293,7 @@
       `${id}/${href}?${layoutQuery(spread)}${continuous ? "" : imageQuery(index)}` +
         `&dw=${hotkeyConfig.disableReaderWheel ? 1 : 0}` +
         `&ta=${readerConfig.textAnimation ? 1 : 0}&ts=${readerConfig.textSpeed}&ca=${readerConfig.clickToAdvance ? 1 : 0}` +
-        `&sl=${dictConfig.scanLength}&snj=${contentLanguage === "en" || dictConfig.scanNonJapaneseText ? 1 : 0}&lang=${contentLanguage}` +
+        `&sl=${contentLanguage === "en" ? Math.max(dictConfig.scanLength, 48) : dictConfig.scanLength}&snj=${contentLanguage === "en" || dictConfig.scanNonJapaneseText ? 1 : 0}&lang=${contentLanguage}` +
         `&mod=${encodeURIComponent(hotkeyConfig.scanModifier)}&cl=${hotkeyConfig.clickLookup}` +
         `&sdl=${hotkeyConfig.scanDelay}&cz=${hotkeyConfig.pageClickZone}` +
         `&tc=${readerText ? readerText.slice(1) : ""}` +
@@ -352,7 +352,7 @@
 
   async function loadSasayakiAudio() {
     const result = await open({
-      filters: [{ name: t("音频", "Audio"), extensions: ["mp3", "m4b", "mp4"] }],
+      filters: [{ name: t("音频", "Audio"), extensions: ["mp3", "m4b", "m4a", "mp4"] }],
     });
     if (!result || !sasayaki) return;
     await sasayaki.importAudio(result);
@@ -693,9 +693,9 @@
     return invoke<LookupResponse>("lookup", {
       text,
       maxResults: dictConfig.maxResults,
-      scanLength: dictConfig.scanLength,
+      scanLength: contentLanguage === "en" ? Math.max(dictConfig.scanLength, 48) : dictConfig.scanLength,
       frequencySortOrder: dictConfig.frequencySortOrder,
-      frequencySortDictionary: frequencySortDictionary(),
+      frequencySortDictionary: frequencySortDictionary(contentLanguage),
     });
   }
 

@@ -429,7 +429,9 @@
       }
 
       function applyDictConfig(dict) {
-        window.scanNonJapaneseText = dict.scanNonJapaneseText;
+        window.__configuredScanNonJapaneseText = dict.scanNonJapaneseText;
+        window.scanNonJapaneseText =
+          window.hoshiContentLanguage === "en" ? true : dict.scanNonJapaneseText;
         window.scanLength = dict.scanLength;
         window.collapseMode = dict.collapseMode;
         window.expandFirstDictionary = dict.expandFirstDictionary;
@@ -473,6 +475,8 @@
         setPopupLocale(popup.locale, popup.labels);
         if (window.hoshiContentLanguage === "en") {
           window.scanNonJapaneseText = true;
+        } else if (typeof window.__configuredScanNonJapaneseText === "boolean") {
+          window.scanNonJapaneseText = window.__configuredScanNonJapaneseText;
         }
         readerHotkeys = popup.readerHotkeys;
         entryScrollModifier = popup.entryScrollModifier;
