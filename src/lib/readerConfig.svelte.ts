@@ -1,5 +1,7 @@
+import { invoke } from "@tauri-apps/api/core";
 import { persisted } from "./persisted.svelte";
 import { isMac } from "./platform";
+import type { FontInfo } from "./types";
 
 export type FuriganaMode = "Off" | "Dimmed" | "Toggle" | "Hidden";
 export type ThemeName = "System" | "Light" | "Dark" | "Sepia" | "Custom";
@@ -157,4 +159,44 @@ if (legacy.showCharacters !== undefined) {
   if (!legacy.showCharacters) readerConfig.progressCount = "Off";
   delete legacy.showCharacters;
   saveReaderConfig();
+}
+
+const japaneseDefaultFontNames = new Set([
+  "Klee One",
+  "Hiragino Mincho ProN",
+  "Hiragino Kaku Gothic ProN",
+  "Yu Mincho",
+  "Yu Gothic",
+  "Noto Serif JP",
+  "Noto Sans JP",
+]);
+
+export function effectiveReaderFont(language: "ja" | "en") {
+  if (language === "en" && japaneseDefaultFontNames.has(readerConfig.selectedFont)) {
+    return { name: "", file: "", weight: "" };
+  }
+  return {
+    name: readerConfig.selectedFont,
+    file: readerConfig.selectedFontFile,
+    weight: String(readerConfig.fontWeights[readerConfig.selectedFont] ?? ""),
+  };
+}
+
+const JA_FONT_MIGRATED_KEY = "belldandy.jaFontMigrated";
+
+export async function initDefaultJapaneseFont() {
+  try {
+    if (localStorage.getItem(JA_FONT_MIGRATED_KEY) === "1") return;
+    if (readerConfig.selectedFont !== defaultFonts[0] || readerConfig.selectedFontFile) {
+      localStorage.setItem(JA_FONT_MIGRATED_KEY, "1");
+      return;
+    }
+    const fonts = await invoke<FontInfo[]>("list_fonts");
+    const klee = fonts.find((font) => font.name.toLowerCase().startsWith("klee"));
+    if (!klee) return;
+    readerConfig.selectedFont = klee.name;
+    readerConfig.selectedFontFile = klee.fileName;
+    saveReaderConfig();
+    localStorage.setItem(JA_FONT_MIGRATED_KEY, "1");
+  } catch {}
 }

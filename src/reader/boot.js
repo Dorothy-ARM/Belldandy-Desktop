@@ -31,6 +31,10 @@
   const fontName = params.get("font");
   const fontFile = params.get("ffile");
   const fontWeight = Number(params.get("fw"));
+  const contentLang = params.get("lang") || "ja";
+  const fontFallback = contentLang === "en"
+    ? '"Georgia", "Palatino Linotype", "Segoe UI Variable Text", serif'
+    : '"Hiragino Mincho ProN", "Yu Mincho", serif';
   const sasayakiTextColor = params.get("stc");
   const sasayakiBackgroundColor = params.get("sbc");
   if (sasayakiTextColor) {
@@ -127,7 +131,7 @@
         ${columns}
         column-fill: auto !important;
         -webkit-text-size-adjust: none !important;
-        font-family: ${fontName ? `"${fontName}", ` : ""}"Hiragino Mincho ProN", "Yu Mincho", serif !important;
+        font-family: ${fontName ? `"${fontName}", ` : ""}${fontFallback} !important;
         ${fontWeight ? `font-weight: ${fontWeight} !important;` : ""}
         ${justify ? "" : "text-align: start !important; hanging-punctuation: allow-end !important; line-break: strict !important;"}
         ${advanced ? `line-height: ${lineHeight} !important; letter-spacing: ${charSpacing / 100}em !important;` : ""}

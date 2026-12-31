@@ -48,7 +48,7 @@
   import { highlightColors, type BookHighlight } from "./highlights";
   import { isChromium, isMac } from "./platform";
   import { schemeUrl } from "./scheme";
-  import { readerConfig } from "./readerConfig.svelte";
+  import { effectiveReaderFont, readerConfig } from "./readerConfig.svelte";
   import Appearance from "./Appearance.svelte";
   import SasayakiSettings from "./SasayakiSettings.svelte";
   import SettingGroup from "./SettingGroup.svelte";
@@ -274,6 +274,7 @@
 
   function layoutQuery(spread: boolean) {
     const mode = vertical ? "vertical" : "horizontal";
+    const bookFont = effectiveReaderFont(contentLanguage);
     return (
       `mode=${mode}&fs=${readerConfig.fontSize}&hp=${readerConfig.horizontalPadding}&vp=${readerConfig.verticalPadding}&mw=${readerConfig.maxWidth}&mh=${readerConfig.maxHeight}` +
       `&j=${readerConfig.justifyText ? 1 : 0}&apb=${readerConfig.avoidPageBreak ? 1 : 0}` +
@@ -281,8 +282,8 @@
       `&cs=${readerConfig.characterSpacing}&ps=${readerConfig.paragraphSpacing}` +
       `&fm=${readerConfig.furiganaMode}&bi=${readerConfig.blurImages ? 1 : 0}` +
       `&pm=${readerConfig.paragraphMode ? 1 : 0}&spp=${readerConfig.maxSentencesPerPage}&sd=${readerConfig.splitDialogue ? 1 : 0}&ct=${readerConfig.paragraphCenterText ? 1 : 0}` +
-      `&font=${encodeURIComponent(readerConfig.selectedFont)}&fw=${readerConfig.fontWeights[readerConfig.selectedFont] ?? ""}` +
-      `&ffile=${encodeURIComponent(readerConfig.selectedFontFile)}&sp=${spread ? spreadGap : 0}`
+      `&font=${encodeURIComponent(bookFont.name)}&fw=${bookFont.weight}` +
+      `&ffile=${encodeURIComponent(bookFont.file)}&sp=${spread ? spreadGap : 0}`
     );
   }
 
@@ -1825,10 +1826,11 @@
   }
 
   $effect(() => {
-    if (!topProgress || !readerConfig.selectedFontFile) return;
+    const bookFont = effectiveReaderFont(contentLanguage);
+    if (!topProgress || !bookFont.file) return;
     const face = new FontFace(
-      readerConfig.selectedFont,
-      `url("${schemeUrl("book", `__hoshi/Fonts/${encodeURIComponent(readerConfig.selectedFontFile)}`)}")`,
+      bookFont.name,
+      `url("${schemeUrl("book", `__hoshi/Fonts/${encodeURIComponent(bookFont.file)}`)}")`,
     );
     document.fonts.add(face);
     return () => {
@@ -2038,7 +2040,9 @@
       {@const top = Math.round((frameHeight * effectivePadding(readerConfig.verticalPadding, readerConfig.maxHeight, frameHeight)) / 200)}
       {@const size = Math.max(11, Math.round(readerConfig.fontSize * 0.6))}
       {@const underButtons = macChrome && top + chromeInset / 2 - size / 2 < windowButtonsBottom}
-      {@const textStyle = `font: ${size}px "${readerConfig.selectedFont}", "Hiragino Mincho ProN", "Yu Mincho", serif${readerInfo ? `; color: ${readerInfo}` : ""}`}
+      {@const bookFont = effectiveReaderFont(contentLanguage)}
+      {@const fontFallback = contentLanguage === "en" ? '"Georgia", "Palatino Linotype", "Segoe UI Variable Text", serif' : '"Hiragino Mincho ProN", "Yu Mincho", serif'}
+      {@const textStyle = `font: ${size}px ${bookFont.name ? `"${bookFont.name}", ` : ""}${fontFallback}${readerInfo ? `; color: ${readerInfo}` : ""}`}
       <span
         class="pointer-events-none absolute z-20 flex h-7 max-w-[40%] items-center gap-[1em] text-base-content/60 transition-opacity duration-200"
         class:opacity-0={resizing}

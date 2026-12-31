@@ -12,6 +12,10 @@
     const fontName = params.get('font');
     const fontFile = params.get('ffile');
     const fontWeight = Number(params.get('fw'));
+    const contentLang = params.get('lang') || 'ja';
+    const fontFallback = contentLang === 'en'
+        ? '"Georgia", "Palatino Linotype", "Segoe UI Variable Text", serif'
+        : '"Hiragino Mincho ProN", "Yu Mincho", serif';
     const textColor = params.get('tc');
     const sasayakiTextColor = params.get('stc');
     const sasayakiBackgroundColor = params.get('sbc');
@@ -59,7 +63,7 @@
         const writingMode = vertical ? 'vertical-rl' : 'horizontal-tb';
         const imgWidth = `calc(${100 - paddingX}vw - 1px)`;
         const imgHeight = `${100 - paddingY}vh`;
-        const fontFamily = `${fontName ? `"${fontName}", ` : ''}"Hiragino Mincho ProN", "Yu Mincho", serif`;
+        const fontFamily = `${fontName ? `"${fontName}", ` : ''}${fontFallback}`;
         const furiganaLine = 'rgba(150, 150, 150, 0.75)';
 
         const contentSizeCss = vertical

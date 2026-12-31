@@ -15,7 +15,7 @@
   import ManageShelves from "./lib/ManageShelves.svelte";
   import Rail from "./lib/Rail.svelte";
   import Reader from "./lib/Reader.svelte";
-  import { readerConfig } from "./lib/readerConfig.svelte";
+  import { initDefaultJapaneseFont, readerConfig } from "./lib/readerConfig.svelte";
   import type { BookHighlight } from "./lib/highlights";
   import Settings, { settingsTabs, type SettingsTab } from "./lib/Settings.svelte";
   import SourceList from "./lib/SourceList.svelte";
@@ -302,6 +302,7 @@
   });
 
   initProfile();
+  initDefaultJapaneseFont();
   loadSeries();
   Promise.all([refresh(), loadShelves()]).then(() => migrateShelfOrders(books));
   configureSync().then(() => invoke("gdrive_sync_start"));

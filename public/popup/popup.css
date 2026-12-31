@@ -26,7 +26,7 @@ body {
     --list-padding2: var(--list-padding1);
     color: var(--text-color);
     background-color: transparent;
-    font-family: "Hiragino Sans", "Hiragino Kaku Gothic ProN", Arial, "Noto Sans JP", "Noto Sans CJK JP", "Meiryo", sans-serif !important;
+    font-family: "Klee One", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Noto Sans CJK JP", "Meiryo", sans-serif !important;
     overscroll-behavior-y: contain;
     touch-action: pan-y;
 }
