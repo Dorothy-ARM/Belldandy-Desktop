@@ -19,12 +19,38 @@ use crate::local_audio;
 use crate::sasayaki;
 use crate::profiles::{self, Profile, Profiles, active};
 
-static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+static LOCAL_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .pool_max_idle_per_host(0)
+        .no_proxy()
         .build()
         .unwrap()
 });
+
+fn is_loopback_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.trim_matches(['[', ']'])
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn http_client_for(url: &str) -> Result<reqwest::Client, String> {
+    if is_loopback_url(url) {
+        return Ok(LOCAL_CLIENT.clone());
+    }
+    reqwest::Client::builder()
+        .pool_max_idle_per_host(0)
+        .build()
+        .map_err(|e| e.to_string())
+}
 
 #[derive(Default)]
 pub struct AnkiState {
@@ -267,7 +293,8 @@ async fn anki_request_timeout(
         body.insert("key".into(), json!(key));
     }
 
-    let resp = CLIENT
+    let client = http_client_for(url)?;
+    let resp = client
         .post(url)
         .json(&Value::Object(body))
         .timeout(std::time::Duration::from_secs(timeout_secs))
@@ -290,12 +317,7 @@ async fn anki_request(config: &AnkiConfig, action: &str, params: Value) -> Resul
 }
 
 fn local_anki(config: &AnkiConfig) -> bool {
-    config
-        .url
-        .as_deref()
-        .and_then(|url| reqwest::Url::parse(url).ok())
-        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
-        .is_some_and(|host| matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]"))
+    config.url.as_deref().is_some_and(is_loopback_url)
 }
 
 fn duplicate_options(config: &AnkiConfig, deck: &str) -> Value {
@@ -705,7 +727,7 @@ pub async fn fetch_audio_source_list(app: &AppHandle, uri: &str) -> Result<Vec<u
     if target.starts_with("local-audio://") {
         return Ok(local_audio::source_list(app, &target));
     }
-    let client = reqwest::Client::new();
+    let client = http_client_for(&target)?;
     let resp = client
         .get(&target)
         .timeout(std::time::Duration::from_secs(4))
@@ -1090,11 +1112,18 @@ pub async fn anki_mine(
     {
         let bytes = if let Some((source, file)) = local_audio::file_params(url) {
             local_audio::audio_bytes(&app, &source, &file)
-        } else {
-            match reqwest::get(url).await {
+        } else if let Ok(client) = http_client_for(url) {
+            match client
+                .get(url)
+                .timeout(std::time::Duration::from_secs(15))
+                .send()
+                .await
+            {
                 Ok(resp) => resp.bytes().await.ok().map(|b| b.to_vec()),
                 Err(_) => None,
             }
+        } else {
+            None
         };
         if let Some(bytes) = bytes {
             let data = base64(&bytes);
@@ -1437,5 +1466,18 @@ mod tests {
         content.clear();
         assert_eq!(ipa(&legacy,&content,Vec::new),"");
         assert_eq!(selected_sense(&legacy,&content,||"first".to_owned()),"first");
+    }
+
+    #[test]
+    fn loopback_urls_bypass_proxy() {
+        assert!(is_loopback_url("http://127.0.0.1:8765"));
+        assert!(is_loopback_url("http://127.0.0.1:8766"));
+        assert!(is_loopback_url("http://127.0.1.1:5050/audio.mp3"));
+        assert!(is_loopback_url("http://localhost:8765"));
+        assert!(is_loopback_url("http://LOCALHOST:5050/"));
+        assert!(is_loopback_url("http://[::1]:8765"));
+        assert!(!is_loopback_url("https://huggingface.co/Oxydlate/Nakuru"));
+        assert!(!is_loopback_url("http://192.168.1.20:8765"));
+        assert!(!is_loopback_url("not a url"));
     }
 }

@@ -215,7 +215,7 @@
       {/if}
 
       {#if matchError}
-        <span class="select-text text-sm text-error">{uiError(matchError)}</span>
+        <span class="min-w-0 select-text text-sm wrap-anywhere text-error">{uiError(matchError)}</span>
       {/if}
 
       {#if matchData || transcript}

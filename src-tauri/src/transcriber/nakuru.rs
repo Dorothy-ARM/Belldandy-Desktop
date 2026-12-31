@@ -136,6 +136,14 @@ async fn install(
         .app_data_dir()
         .map_err(|error| error.to_string())?
         .join("Nakuru");
+    install_into(root, events, cancel).await
+}
+
+async fn install_into(
+    root: PathBuf,
+    events: &Events,
+    cancel: &CancellationToken,
+) -> Result<PathBuf, String> {
     let marker = root.join("installed.json");
     let mut installed: HashMap<String, Installed> = library::read_json(&marker).unwrap_or_default();
     let mut verified = false;
@@ -170,16 +178,22 @@ async fn install(
         return Ok(root);
     }
     fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    events.send(Event::Download(0.0)).ok();
     let total: u64 = pending.iter().map(|asset| asset.bytes).sum();
-    let mut received = 0;
-    let mut percent = None;
-    let client = reqwest::Client::new();
+    let mut received: u64 = 0;
+    let mut percent = Some(0u64);
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .read_timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|error| format!("Could not initialize HTTP client: {error}"))?;
     for asset in pending {
         let part = root.join(format!("{}.part", asset.name));
-        let mut response = client
-            .get(format!("{RELEASE}/{}", asset.path))
-            .send()
-            .await
+        let response = tokio::select! {
+            _ = cancel.cancelled() => return Ok(root),
+            response = client.get(format!("{RELEASE}/{}", asset.path)).send() => response,
+        };
+        let mut response = response
             .and_then(reqwest::Response::error_for_status)
             .map_err(|error| format!("Could not download {}: {error}", asset.name))?;
         let mut file = File::create(&part).map_err(|error| error.to_string())?;
@@ -191,18 +205,28 @@ async fn install(
                     fs::remove_file(&part).ok();
                     return Ok(root);
                 }
-                chunk = response.chunk() => chunk
-                    .map_err(|error| format!("Could not download {}: {error}", asset.name))?,
+                chunk = response.chunk() => match chunk {
+                    Ok(chunk) => chunk,
+                    Err(error) => {
+                        drop(file);
+                        fs::remove_file(&part).ok();
+                        return Err(format!("Could not download {}: {error}", asset.name));
+                    }
+                },
             };
             let Some(chunk) = chunk else { break };
             hasher.update(&chunk);
-            file.write_all(&chunk).map_err(|error| error.to_string())?;
-            received += chunk.len() as u64;
-            let step = received * 100 / total;
+            if let Err(error) = file.write_all(&chunk) {
+                drop(file);
+                fs::remove_file(&part).ok();
+                return Err(error.to_string());
+            }
+            received = received.saturating_add(chunk.len() as u64);
+            let step = (received.saturating_mul(100) / total.max(1)).min(100);
             if percent != Some(step) {
                 percent = Some(step);
                 events
-                    .send(Event::Download(received as f64 / total as f64))
+                    .send(Event::Download((received as f64 / total.max(1) as f64).min(1.0)))
                     .ok();
             }
         }
@@ -211,7 +235,10 @@ async fn install(
             fs::remove_file(&part).ok();
             return Err(format!("Downloaded {} failed verification", asset.name));
         }
-        fs::rename(&part, root.join(asset.name)).map_err(|error| error.to_string())?;
+        if let Err(error) = fs::rename(&part, root.join(asset.name)) {
+            fs::remove_file(&part).ok();
+            return Err(error.to_string());
+        }
         let stamp = Installed::stamp(&root.join(asset.name), asset.sha256)
             .ok_or_else(|| format!("Could not read {}", asset.name))?;
         installed.insert(asset.name.into(), stamp);
@@ -312,24 +339,29 @@ unsafe extern "C" fn read(
         }
     }
     for (position, value) in (index..).zip(samples.iter_mut()) {
-        *value = audio
-            .samples
-            .get(position - audio.start)
-            .copied()
+        *value = position
+            .checked_sub(audio.start)
+            .and_then(|i| audio.samples.get(i).copied())
             .unwrap_or(0.0);
     }
     1
 }
 
 unsafe extern "C" fn emit(context: *mut c_void, segment: *const NakuruSegment) -> c_int {
+    if context.is_null() || segment.is_null() {
+        return 0;
+    }
     let job = unsafe { &*context.cast::<Recognition>() };
     if job.cancel.is_cancelled() {
         return 0;
     }
     let segment = unsafe { &*segment };
     let mut tokens = Vec::with_capacity(segment.token_count);
-    if segment.token_count > 0 {
+    if segment.token_count > 0 && !segment.tokens.is_null() {
         for token in unsafe { std::slice::from_raw_parts(segment.tokens, segment.token_count) } {
+            if token.text.is_null() {
+                continue;
+            }
             tokens.push(SasayakiToken {
                 text: unsafe { CStr::from_ptr(token.text) }
                     .to_string_lossy()
@@ -354,6 +386,9 @@ fn run(
     events: &Events,
     cancel: CancellationToken,
 ) -> Result<(), String> {
+    if !supported() {
+        return Err("Transcription requires a CPU with AVX2 and FMA.".into());
+    }
     let library_path = root.join("nakuru.dll");
     let library = unsafe {
         Library::load_with_flags(
@@ -375,9 +410,14 @@ fn run(
     let error = error.map_err(|error| error.to_string())?;
     let destroy = destroy.map_err(|error| error.to_string())?;
     let failure = || {
-        unsafe { CStr::from_ptr(error()) }
-            .to_string_lossy()
-            .into_owned()
+        let ptr = unsafe { error() };
+        if ptr.is_null() {
+            "Nakuru returned an unknown error".to_string()
+        } else {
+            unsafe { CStr::from_ptr(ptr) }
+                .to_string_lossy()
+                .into_owned()
+        }
     };
     let pack = CString::new(root.join("nakuru.pack").to_string_lossy().as_bytes())
         .map_err(|error| error.to_string())?;
@@ -443,4 +483,60 @@ fn run(
         return Err("Nakuru stopped before transcription finished".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "live network and Nakuru runtime verification"]
+    fn live_system_proxy_download_and_nakuru_init() {
+        assert!(supported(), "CPU must support AVX2 and FMA");
+        let dir = std::env::temp_dir().join(format!(
+            "belldandy-nakuru-live-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let res = rt.block_on(install_into(dir.clone(), &tx, &cancel));
+        drop(tx);
+        let mut saw_progress = false;
+        while let Ok(ev) = rx.try_recv() {
+            if matches!(ev, Event::Download(_)) {
+                saw_progress = true;
+            }
+        }
+        let root = res.expect("Nakuru install_into should succeed via Windows system proxy");
+        assert!(saw_progress, "expected download progress events");
+        assert!(root.join("nakuru.pack").is_file());
+        assert!(root.join("nakuru.dll").is_file());
+
+        let library = unsafe {
+            Library::load_with_flags(
+                root.join("nakuru.dll"),
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+            )
+        }
+        .expect("nakuru.dll should load");
+        let create = unsafe { library.get::<Create>(b"nakuru_create") }.unwrap();
+        let destroy = unsafe { library.get::<Destroy>(b"nakuru_destroy") }.unwrap();
+        let error = unsafe { library.get::<Error>(b"nakuru_error") }.unwrap();
+        let pack = CString::new(root.join("nakuru.pack").to_string_lossy().as_bytes()).unwrap();
+        let recognizer = unsafe { create(pack.as_ptr(), 1) };
+        if recognizer.is_null() {
+            let ptr = unsafe { error() };
+            let msg = if ptr.is_null() {
+                "<null>".to_string()
+            } else {
+                unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned()
+            };
+            fs::remove_dir_all(&dir).ok();
+            panic!("nakuru_create failed: {msg}");
+        }
+        unsafe { destroy(recognizer) };
+        drop(library);
+        fs::remove_dir_all(&dir).ok();
+    }
 }

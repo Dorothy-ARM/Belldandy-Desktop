@@ -79,21 +79,39 @@ static CONNECTION_ID: AtomicU64 = AtomicU64::new(0);
 static SESSION: LazyLock<Mutex<CancellationToken>> =
     LazyLock::new(|| Mutex::new(CancellationToken::new()));
 
-static SESSION_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(60))
-        .read_timeout(Duration::from_secs(60))
-        .build()
-        .unwrap()
-});
+static SESSION_CLIENT: Mutex<Option<reqwest::Client>> = Mutex::new(None);
+static UPLOAD_CLIENT: Mutex<Option<reqwest::Client>> = Mutex::new(None);
 
-static UPLOAD_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(60))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap()
-});
+fn session_client() -> reqwest::Client {
+    let mut guard = SESSION_CLIENT.lock().unwrap();
+    guard
+        .get_or_insert_with(|| {
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(60))
+                .read_timeout(Duration::from_secs(60))
+                .build()
+                .unwrap()
+        })
+        .clone()
+}
+
+fn upload_client() -> reqwest::Client {
+    let mut guard = UPLOAD_CLIENT.lock().unwrap();
+    guard
+        .get_or_insert_with(|| {
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(60))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap()
+        })
+        .clone()
+}
+
+fn reset_clients() {
+    *SESSION_CLIENT.lock().unwrap() = None;
+    *UPLOAD_CLIENT.lock().unwrap() = None;
+}
 
 const STALL_LIMIT: Duration = Duration::from_secs(150);
 
@@ -168,9 +186,11 @@ pub fn stop() {
     CONNECTION_ID.fetch_add(1, Ordering::SeqCst);
     let session = std::mem::take(&mut *SESSION.lock().unwrap());
     session.cancel();
+    reset_clients();
 }
 
 pub fn resume() {
+    reset_clients();
     STOPPED.store(false, Ordering::SeqCst);
 }
 
@@ -279,9 +299,9 @@ async fn perform_request(
     );
     let uploading = matches!(request.body, Some(Body::File { .. }));
     let client = if uploading {
-        &UPLOAD_CLIENT
+        upload_client()
     } else {
-        &SESSION_CLIENT
+        session_client()
     };
     let meter = match &request.body {
         Some(Body::File { meter, .. }) => meter.clone(),
@@ -612,7 +632,7 @@ pub async fn start_upload(name: &str, parent: &str, total: u64) -> Result<String
     let response = send_upload(
         Method::POST,
         |token| {
-            Ok(SESSION_CLIENT
+            Ok(session_client()
                 .post("https://www.googleapis.com/upload/drive/v3/files")
                 .query(&[("uploadType", "resumable")])
                 .bearer_auth(token)
@@ -641,7 +661,7 @@ pub async fn upload_status(session: &str, total: u64) -> Result<Upload> {
     let response = send_upload(
         Method::PUT,
         |token| {
-            Ok(SESSION_CLIENT
+            Ok(session_client()
                 .put(session)
                 .bearer_auth(token)
                 .header("Content-Range", format!("bytes */{total}"))
@@ -667,7 +687,7 @@ pub async fn upload_from(
             meter.set(offset);
             let file = std::fs::File::open(&snapshot.0)
                 .map_err(|error| GoogleDriveError::Api(error.to_string()))?;
-            Ok(UPLOAD_CLIENT
+            Ok(upload_client()
                 .put(session)
                 .bearer_auth(token)
                 .header(

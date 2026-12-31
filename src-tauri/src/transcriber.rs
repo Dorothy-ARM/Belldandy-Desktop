@@ -149,6 +149,7 @@ pub async fn sasayaki_transcribe(
         let mut first_result = None;
         let mut last_persist = Instant::now();
         let mut error = None;
+        let mut finished = false;
         while let Some(event) = events.recv().await {
             match event {
                 Event::Download(fraction) => {
@@ -180,10 +181,16 @@ pub async fn sasayaki_transcribe(
                         unsaved.clear();
                     }
                 }
-                Event::Finish(result) => error = result,
+                Event::Finish(result) => {
+                    finished = true;
+                    error = result;
+                }
             }
         }
-        if error.is_none() && !cancel.is_cancelled() {
+        if !finished && error.is_none() && !cancel.is_cancelled() {
+            error = Some("Transcription task stopped unexpectedly".into());
+        }
+        if finished && error.is_none() && !cancel.is_cancelled() {
             through = duration;
         }
         if through > transcript.through || !unsaved.is_empty() {

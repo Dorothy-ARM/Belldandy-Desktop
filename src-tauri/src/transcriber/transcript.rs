@@ -79,6 +79,7 @@ pub struct Transcript {
     pub through: f64,
     parts: Vec<Part>,
     pub sounds: Option<Vec<Range<f64>>>,
+    persisted: bool,
 }
 
 impl Transcript {
@@ -91,6 +92,7 @@ impl Transcript {
         }
         let mut transcript = Self {
             duration: header.duration,
+            persisted: true,
             ..Self::default()
         };
         for line in lines {
@@ -117,15 +119,24 @@ impl Transcript {
         if let Some(saved) = Self::load(path).filter(|s| s.duration == duration) {
             return Ok(saved);
         }
-        let data = line(&Header {
-            version: 1,
-            duration,
-        })?;
-        write_atomic(path, &data).map_err(|e| e.to_string())?;
         Ok(Self {
             duration,
+            persisted: false,
             ..Self::default()
         })
+    }
+
+    fn ensure_persisted(&mut self, path: &Path) -> Result<(), String> {
+        if self.persisted {
+            return Ok(());
+        }
+        let data = line(&Header {
+            version: 1,
+            duration: self.duration,
+        })?;
+        write_atomic(path, &data).map_err(|e| e.to_string())?;
+        self.persisted = true;
+        Ok(())
     }
 
     fn push(&mut self, part: Part) {
@@ -136,12 +147,14 @@ impl Transcript {
     }
 
     pub fn append(&mut self, path: &Path, part: Part) -> Result<(), String> {
+        self.ensure_persisted(path)?;
         append(path, &part)?;
         self.push(part);
         Ok(())
     }
 
     pub fn save_sounds(&mut self, path: &Path, ranges: Vec<Range<f64>>) -> Result<(), String> {
+        self.ensure_persisted(path)?;
         append(
             path,
             &Sounds {
@@ -191,4 +204,47 @@ fn append(path: &Path, value: &impl Serialize) -> Result<(), String> {
         .open(path)
         .and_then(|mut file| file.write_all(&data))
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_defers_disk_write_until_first_append() {
+        let dir = std::env::temp_dir().join(format!(
+            "belldandy-transcript-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sasayaki_transcript.json");
+
+        let mut fresh = Transcript::open(&path, 120.0).unwrap();
+        assert!(!path.exists(), "open must not create an empty file before writing");
+        fresh
+            .append(
+                &path,
+                Part::new(
+                    0.0,
+                    5.0,
+                    &[SasayakiToken {
+                        text: "あ".into(),
+                        start: 0.5,
+                        end: 1.0,
+                    }],
+                    false,
+                ),
+            )
+            .unwrap();
+        assert!(path.exists());
+
+        // Switching to a different audio duration must not wipe the old file if transcription never writes.
+        let different = Transcript::open(&path, 240.0).unwrap();
+        assert_eq!(different.through, 0.0);
+        let preserved = Transcript::load(&path).unwrap();
+        assert_eq!(preserved.duration, 120.0);
+        assert_eq!(preserved.through, 5.0);
+
+        fs::remove_dir_all(&dir).ok();
+    }
 }

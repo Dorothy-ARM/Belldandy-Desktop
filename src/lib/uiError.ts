@@ -21,6 +21,9 @@ const messages: Record<string, string> = {
   "Profile or Anki connection changed during refresh": "刷新期间，语言配置或 Anki 连接已更改。",
   "Could not read audio": "无法读取音频。",
   "Nakuru stopped before transcription finished": "转写尚未完成，Nakuru 已停止运行。",
+  "Nakuru returned an unknown error": "Nakuru 返回了未知错误。",
+  "Transcription task stopped unexpectedly": "转写任务意外中断。",
+  "Transcription requires a CPU with AVX2 and FMA.": "转写需要支持 AVX2 和 FMA 的处理器。",
   "Image not found": "找不到图片。",
   "cancelled": "已取消。",
 };
@@ -43,6 +46,7 @@ export function uiError(error: unknown): string {
     .replace(/^Request failed with status /, "请求失败，状态码为 ")
     .replace(/^Failed to save /, "无法保存 ")
     .replace(/^The audio file could not be read: /, "无法读取音频文件：")
+    .replace(/^Could not initialize HTTP client: /, "无法初始化网络客户端：")
     .replace(/^Could not download /, "无法下载 ")
     .replace(/^Downloaded (.+) failed verification$/, "下载的 $1 未通过校验。")
     .replace(/^Could not load /, "无法加载 ")
