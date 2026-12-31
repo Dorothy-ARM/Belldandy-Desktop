@@ -3,6 +3,7 @@
   import { save } from "@tauri-apps/plugin-dialog";
   import { Download, RefreshCw } from "@lucide/svelte";
   import { t } from "./i18n.svelte";
+  import { statsConfig } from "./statsConfig.svelte";
   import { formatNumber } from "./statsModel.svelte";
 
   type ReportSources = {
@@ -86,6 +87,7 @@
     chars: number;
     speedCph: number;
     origin: string;
+    mediaKind: string;
   };
 
   type LearningReport = {
@@ -151,6 +153,8 @@
         dayStartHour,
         includeAnki,
         includeFushi,
+        ankiDbPath: statsConfig.ankiDbPath || null,
+        fushiDbPath: statsConfig.fushiDbPath || null,
       });
       if (seq === loadSeq) {
         report = data;
@@ -172,6 +176,8 @@
     includeAnki;
     includeFushi;
     dayStartHour;
+    statsConfig.fushiDbPath;
+    statsConfig.ankiDbPath;
     loadReport();
   });
 

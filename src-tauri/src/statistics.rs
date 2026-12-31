@@ -147,20 +147,34 @@ pub fn set_statistics_reset_time(minutes: i64) {
     RESET_TIME.store(minutes, Ordering::SeqCst);
 }
 
-pub fn load(root: &Path) -> Sessions {
+pub fn load_checked(root: &Path) -> Result<Option<Sessions>, String> {
     crate::sync::storage::wait_for_writes();
     let path = root.join(STATISTICS_FILE);
-    if let Some(sessions) = library::read_json::<Sessions>(&path) {
-        return sessions;
+    if !path.exists() {
+        return Ok(None);
     }
+    let bytes = fs::read(&path).map_err(|error| error.to_string())?;
+    if let Ok(sessions) = serde_json::from_slice::<Sessions>(&bytes) {
+        return Ok(Some(sessions));
+    }
+    if let Ok(daily) = serde_json::from_slice::<Vec<TtuStatistics>>(&bytes) {
+        let key = library::folder_key(root);
+        let sessions = TtuStatistics::legacy_sessions(&daily, &key);
+        library::write_book_json(&path, &sessions).ok();
+        return Ok(Some(sessions));
+    }
+    Err(format!("Malformed statistics JSON at {}", path.display()))
+}
 
-    let Some(daily) = library::read_json::<Vec<TtuStatistics>>(&path) else {
-        return HashMap::new();
-    };
-    let key = library::folder_key(root);
-    let sessions = TtuStatistics::legacy_sessions(&daily, &key);
-    library::write_book_json(&path, &sessions).ok();
-    sessions
+pub fn load(root: &Path) -> Sessions {
+    match load_checked(root) {
+        Ok(Some(sessions)) => sessions,
+        Ok(None) => HashMap::new(),
+        Err(error) => {
+            eprintln!("{error}");
+            HashMap::new()
+        }
+    }
 }
 
 pub fn load_folder(app: &AppHandle, folder: &str) -> Sessions {
@@ -220,9 +234,11 @@ pub fn archive(app: &AppHandle, book: &BookMetadata) -> Result<(), String> {
     let destination = archived_book_directory(app, &book.folder)
         .unwrap_or_else(|| library::folder_path(&archive_directory(app), &book.folder));
 
-    let sessions = SyncBook::merge_records(&load(&root), &load(&destination));
+    let root_sessions = load_checked(&root)?.unwrap_or_default();
+    let dest_sessions = load_checked(&destination)?.unwrap_or_default();
+    let sessions = SyncBook::merge_records(&root_sessions, &dest_sessions);
     fs::create_dir_all(&destination).map_err(|error| error.to_string())?;
-    crate::sync::storage::save_json(destination.join(STATISTICS_FILE), sessions.clone())
+    crate::sync::storage::save_json_sync(destination.join(STATISTICS_FILE), sessions.clone())
         .map_err(|error| error.to_string())?;
 
     let mut metadata = BookMetadata::new(
@@ -255,8 +271,10 @@ pub fn restore(app: &AppHandle, folder: &str) -> Result<(), String> {
         return Ok(());
     };
 
-    let sessions = SyncBook::merge_records(&load(&root), &load(&archived));
-    crate::sync::storage::save_json(root.join(STATISTICS_FILE), sessions)
+    let root_sessions = load_checked(&root)?.unwrap_or_default();
+    let archived_sessions = load_checked(&archived)?.unwrap_or_default();
+    let sessions = SyncBook::merge_records(&root_sessions, &archived_sessions);
+    crate::sync::storage::save_json_sync(root.join(STATISTICS_FILE), sessions)
         .map_err(|error| error.to_string())?;
     if let (Some(mut metadata), Some(archived_meta)) = (
         library::load_metadata_at(&root),
@@ -322,6 +340,10 @@ pub struct BookStatistics {
     pub cover: bool,
     pub is_deleted: bool,
     pub book_language: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_kind: Option<String>,
     pub days: Vec<ReadingDay>,
 }
 
@@ -351,6 +373,8 @@ fn book_statistics(
         cover: book.cover.is_some(),
         is_deleted,
         book_language: book.book_language.clone(),
+        origin: None,
+        media_kind: None,
         days,
     })
 }

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { listen } from "@tauri-apps/api/event";
-  import { Settings, Trash2, X } from "@lucide/svelte";
+  import { Film, Gamepad2, Headphones, Settings, Trash2, X } from "@lucide/svelte";
   import DailyGoal from "./DailyGoal.svelte";
   import LearningTrendReport from "./LearningTrendReport.svelte";
   import PageHeader from "./PageHeader.svelte";
@@ -9,7 +9,7 @@
   import StatisticsEdit from "./StatisticsEdit.svelte";
   import StatisticsSettings from "./StatisticsSettings.svelte";
   import { schemeUrl } from "./scheme";
-  import { statsConfig } from "./statsConfig.svelte";
+  import { saveStatsConfig, statsConfig } from "./statsConfig.svelte";
   import {
     formatNumber,
     formatUnits,
@@ -24,8 +24,23 @@
 
   $effect(() => {
     statsConfig.statisticsResetTime;
+    statsConfig.includeFushiInStats;
+    statsConfig.fushiDbPath;
     model.load();
   });
+
+  function mediaKindLabel(kind: string | null | undefined): string {
+    switch (kind) {
+      case "video":
+        return t("动漫/视频", "Video");
+      case "game":
+        return "Galgame";
+      case "audiobook":
+        return t("有声书", "Audio");
+      default:
+        return t("书籍", "Book");
+    }
+  }
 
   $effect(() => {
     const timer = setInterval(() => model.refreshDate(), 1000);
@@ -41,7 +56,12 @@
   const longest = $derived(books[0]?.readingTime ?? 0);
 </script>
 
-<svelte:window onfocus={() => model.refreshDate()} />
+<svelte:window
+  onfocus={() => {
+    model.refreshDate();
+    if (statsConfig.includeFushiInStats) model.load(true);
+  }}
+/>
 
 <div class="flex h-full flex-col bg-base-100">
   <PageHeader title={t("阅读统计", "Statistics")}>
@@ -60,6 +80,18 @@
           {t("学习趋势", "Trend Report")}
         </button>
       </div>
+      {#if activeTab === "daily"}
+        <button
+          class="btn btn-xs mr-1 {statsConfig.includeFushiInStats ? 'btn-secondary btn-outline' : 'btn-ghost'}"
+          title={t("合并 Fushi 的动漫、Galgame、英语和阅读统计", "Include Fushi anime, galgame, English & reading stats")}
+          onclick={() => {
+            statsConfig.includeFushiInStats = !statsConfig.includeFushiInStats;
+            saveStatsConfig();
+          }}
+        >
+          {statsConfig.includeFushiInStats ? t("含 Fushi", "Fushi On") : t("仅本机", "Local Only")}
+        </button>
+      {/if}
       <div class="join mr-1">
         {#each [["all", t("全部", "All")], ["ja", "日本語"], ["en", "English"]] as const as [lang, label] (lang)}
           <button
@@ -109,7 +141,7 @@
               <li class="list-row items-center py-2.5">
                 <span class="list-col-grow text-sm">{t("阅读速度", "Reading Speed")}</span>
                 <span class="text-sm text-base-content/70 tabular-nums">
-                  {formatNumber(readingSpeed(model.summary))} {t("字/小时", "/ h")}
+                  {formatNumber(readingSpeed(model.readingSummary))} {t("字/小时", "/ h")}
                 </span>
               </li>
               {#if model.selectedDay === null}
@@ -127,11 +159,16 @@
 
       {#if books.length > 0}
         <section class="flex flex-col gap-2">
-          <h2 class="text-xs font-medium tracking-wide text-base-content/60 uppercase">{t("书籍明细", "Books")}</h2>
+          <h2 class="text-xs font-medium tracking-wide text-base-content/60 uppercase">
+            {statsConfig.includeFushiInStats
+              ? t("作品与媒体明细（含 Fushi）", "Books & Media (incl. Fushi)")
+              : t("书籍明细", "Books")}
+          </h2>
           <div class="card overflow-hidden border border-base-300 bg-base-100">
             <ul class="list">
               {#each visible as book (book.id)}
-                <li class="list-row items-center has-[button.list-col-grow:hover]:bg-base-200">
+                {@const isFushi = book.origin === "fushi"}
+                <li class="list-row items-center {isFushi ? '' : 'has-[button.list-col-grow:hover]:bg-base-200'}">
                   {#if book.cover}
                     <img
                       src={schemeUrl("cover", book.isDeleted ? `archive/${book.id}` : book.id) +
@@ -139,16 +176,36 @@
                       alt=""
                       class="h-12 w-[34px] rounded object-cover"
                     />
+                  {:else if isFushi && book.mediaKind === "video"}
+                    <div class="flex h-12 w-[34px] items-center justify-center rounded bg-warning/15 text-warning">
+                      <Film class="size-4" />
+                    </div>
+                  {:else if isFushi && book.mediaKind === "game"}
+                    <div class="flex h-12 w-[34px] items-center justify-center rounded bg-secondary/15 text-secondary">
+                      <Gamepad2 class="size-4" />
+                    </div>
+                  {:else if isFushi && book.mediaKind === "audiobook"}
+                    <div class="flex h-12 w-[34px] items-center justify-center rounded bg-primary/15 text-primary">
+                      <Headphones class="size-4" />
+                    </div>
                   {:else}
                     <div class="h-12 w-[34px] rounded bg-base-content/20"></div>
                   {/if}
                   <button
-                    class="list-col-grow min-w-0 text-left after:absolute after:inset-0"
-                    onclick={() => edit?.show(book.folder, book.title)}
+                    class="list-col-grow min-w-0 text-left {isFushi ? 'cursor-default' : 'after:absolute after:inset-0'}"
+                    disabled={isFushi}
+                    onclick={() => {
+                      if (!isFushi) edit?.show(book.folder, book.title);
+                    }}
                   >
                     <div class="flex items-center gap-1.5">
                       {#if book.isDeleted}
                         <Trash2 class="size-3.5 shrink-0 text-base-content/50" />
+                      {/if}
+                      {#if isFushi}
+                        <span class="badge badge-xs badge-secondary badge-outline shrink-0">
+                          Fushi · {mediaKindLabel(book.mediaKind)}
+                        </span>
                       {/if}
                       <span class="truncate text-sm">{book.title}</span>
                     </div>

@@ -14,6 +14,9 @@ export type StatsConfig = {
   statisticsPauseWhenIdle: boolean;
   statisticsIdleTime: number;
   statisticsSkipEmptySessions: boolean;
+  includeFushiInStats: boolean;
+  fushiDbPath: string;
+  ankiDbPath: string;
 };
 
 const defaults: StatsConfig = {
@@ -27,6 +30,9 @@ const defaults: StatsConfig = {
   statisticsPauseWhenIdle: false,
   statisticsIdleTime: 5,
   statisticsSkipEmptySessions: false,
+  includeFushiInStats: true,
+  fushiDbPath: "",
+  ankiDbPath: "",
 };
 
 const store = persisted<StatsConfig>("stats.config", defaults);

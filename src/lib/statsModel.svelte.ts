@@ -1,7 +1,7 @@
 import { t, uiConfig } from "./i18n.svelte";
 import { invoke } from "@tauri-apps/api/core";
 import { statsConfig } from "./statsConfig.svelte";
-import type { BookMetadata, BookStatistics, ReadingDay, StatisticsPeriod } from "./types";
+import type { BookStatistics, ReadingDay, StatisticsPeriod } from "./types";
 
 export type StatisticsLanguageFilter = "all" | "ja" | "en";
 
@@ -93,12 +93,11 @@ function sum(days: ReadingDay[], key: string): ReadingDay {
 
 export class StatisticsModel {
   allBooks = $state<BookStatistics[]>([]);
-  bookLanguages = $state<Record<string, string>>({});
   languageFilter = $state<StatisticsLanguageFilter>("all");
   books = $derived.by(() => {
     if (this.languageFilter === "all") return this.allBooks;
     return this.allBooks.filter((book) => {
-      const lang = (book.bookLanguage ?? this.bookLanguages[book.id] ?? "").toLowerCase();
+      const lang = (book.bookLanguage ?? "").toLowerCase();
       if (this.languageFilter === "en") return lang.startsWith("en");
       return !lang.startsWith("en");
     });
@@ -256,6 +255,49 @@ export class StatisticsModel {
       : (this.buckets(this.referenceDate).find((day) => day.dateKey === this.selectedKey) ?? null),
   );
 
+  // Separate reading-only bucket (excluding anime/video watch time) so reading speed
+  // in Daily Stats reflects actual novel/book reading speed, not mixed video watch time!
+  private readingByDay = $derived.by(() => {
+    const grouped = new Map<string, ReadingDay>();
+    for (const book of this.books) {
+      if (book.mediaKind === "video") continue;
+      for (const day of book.days) {
+        const entry = grouped.get(day.dateKey) ?? emptyDay(day.dateKey);
+        entry.charactersRead += day.charactersRead;
+        entry.readingTime += day.readingTime;
+        grouped.set(day.dateKey, entry);
+      }
+    }
+    return grouped;
+  });
+
+  private readingByMonth = $derived.by(() => {
+    const grouped = new Map<string, ReadingDay>();
+    for (const day of this.readingByDay.values()) {
+      const key = `${day.dateKey.slice(0, 7)}-01`;
+      const entry = grouped.get(key) ?? emptyDay(key);
+      entry.charactersRead += day.charactersRead;
+      entry.readingTime += day.readingTime;
+      grouped.set(key, entry);
+    }
+    return grouped;
+  });
+
+  readingSummary = $derived.by(() => {
+    if (this.selectedKey !== null) {
+      const map = this.bucketUnit === "day" ? this.readingByDay : this.readingByMonth;
+      return map.get(this.selectedKey) ?? emptyDay(this.selectedKey);
+    }
+    const start = this.periodStart(this.referenceDate);
+    if (!start) return sum([...this.readingByDay.values()], this.today);
+    const from = dayKey(start);
+    const to = dayKey(this.periodEnd(this.referenceDate)!);
+    const filtered = [...this.readingByDay.values()].filter(
+      (day) => day.dateKey >= from && day.dateKey < to,
+    );
+    return sum(filtered, this.today);
+  });
+
   summary = $derived(
     this.selectedDay ?? sum(this.periodDays(this.referenceDate), this.today),
   );
@@ -327,28 +369,33 @@ export class StatisticsModel {
     }
   }
 
-  async load() {
-    const [stats, library] = await Promise.all([
-      invoke<BookStatistics[]>("load_all_statistics", {
-        resetTime: Math.round(statsConfig.statisticsResetTime * 60),
-      }),
-      invoke<BookMetadata[]>("list_books").catch(() => [] as BookMetadata[]),
+  private loadSeq = 0;
+
+  async load(preserveNavigation = false) {
+    const seq = ++this.loadSeq;
+    const resetTime = Math.round(statsConfig.statisticsResetTime * 60);
+    const [belldandyStats, fushiStats] = await Promise.all([
+      invoke<BookStatistics[]>("load_all_statistics", { resetTime }),
+      statsConfig.includeFushiInStats
+        ? invoke<BookStatistics[]>("load_fushi_statistics", {
+            resetTime,
+            fushiDbPath: statsConfig.fushiDbPath || null,
+          }).catch(() => [] as BookStatistics[])
+        : Promise.resolve([] as BookStatistics[]),
     ]);
-    this.allBooks = stats;
-    this.bookLanguages = Object.fromEntries(
-      library
-        .filter((b) => b.bookLanguage)
-        .map((b) => [b.id, b.bookLanguage!]),
-    );
+    if (seq !== this.loadSeq) return;
+    this.allBooks = [...belldandyStats, ...fushiStats];
     this.refreshDate();
-    this.referenceDate = keyToDate(this.today);
+    if (!preserveNavigation) {
+      this.referenceDate = keyToDate(this.today);
+    }
   }
 
   scheduleLoad() {
     if (this.reloadTimer) return;
     this.reloadTimer = setTimeout(() => {
       this.reloadTimer = undefined;
-      this.load();
+      this.load(true);
     }, 2000);
   }
 }

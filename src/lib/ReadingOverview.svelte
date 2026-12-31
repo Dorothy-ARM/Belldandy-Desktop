@@ -58,6 +58,8 @@
   $effect(() => {
     library;
     statsConfig.statisticsResetTime;
+    statsConfig.includeFushiInStats;
+    statsConfig.fushiDbPath;
     model.load();
   });
 
@@ -92,7 +94,12 @@
   }
 </script>
 
-<svelte:window onfocus={() => model.refreshDate()} />
+<svelte:window
+  onfocus={() => {
+    model.refreshDate();
+    if (statsConfig.includeFushiInStats) model.load(true);
+  }}
+/>
 
 {#snippet cover(book: BookMetadata)}
   <span class="flex w-full flex-col gap-1">

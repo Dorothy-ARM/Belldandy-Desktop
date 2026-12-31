@@ -95,6 +95,8 @@ export type BookStatistics = {
   cover: boolean;
   isDeleted: boolean;
   bookLanguage?: string | null;
+  origin?: string | null;
+  mediaKind?: string | null;
   days: ReadingDay[];
 };
 

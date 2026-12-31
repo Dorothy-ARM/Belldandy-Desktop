@@ -1,6 +1,8 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration as StdDuration, UNIX_EPOCH};
 
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone};
 use rusqlite::{Connection, OpenFlags};
@@ -8,7 +10,44 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
 use crate::library;
-use crate::statistics;
+use crate::statistics::{self, BookStatistics, ReadingDay};
+
+#[derive(Clone, PartialEq, Eq)]
+struct FileStamp {
+    path: PathBuf,
+    len: u64,
+    modified_ns: u128,
+    wal_len: u64,
+    wal_modified_ns: u128,
+}
+
+impl FileStamp {
+    fn of(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        let modified_ns = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let mut wal_os = path.as_os_str().to_os_string();
+        wal_os.push("-wal");
+        let wal_meta = fs::metadata(PathBuf::from(wal_os)).ok();
+        let wal_len = wal_meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let wal_modified_ns = wal_meta
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        Some(Self {
+            path: path.to_path_buf(),
+            len: meta.len(),
+            modified_ns,
+            wal_len,
+            wal_modified_ns,
+        })
+    }
+}
 
 struct TempDbCopy {
     dir: PathBuf,
@@ -53,6 +92,119 @@ impl Drop for TempDbCopy {
     }
 }
 
+enum SnapshotConn {
+    Direct(Connection),
+    // Declare `conn` BEFORE `_guard` so Rust closes the SQLite file handle BEFORE
+    // TempDbCopy::drop removes the temp directory on Windows!
+    TempCopy { conn: Connection, _guard: TempDbCopy },
+}
+
+impl SnapshotConn {
+    /// Open a consistent read-only snapshot of a SQLite database without blocking forever:
+    /// first try a direct read-only snapshot transaction with a short 150ms busy timeout
+    /// (zero file/memory copy when the database is idle or in WAL mode). If the source
+    /// process (e.g. running Anki Desktop) holds an incompatible lock, immediately fall
+    /// back to a temporary read-only copy.
+    fn open(src: &Path) -> Option<Self> {
+        if !src.is_file() {
+            return None;
+        }
+        if let Ok(conn) = Connection::open_with_flags(
+            src,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ) {
+            let _ = conn.busy_timeout(StdDuration::from_millis(150));
+            let _ = conn.pragma_update(None, "query_only", true);
+            // Probe readability with an immediate shared read lock; if Anki holds a lock, fail fast.
+            if conn.execute_batch("BEGIN DEFERRED; SELECT 1 FROM sqlite_master LIMIT 1;").is_ok() {
+                return Some(Self::Direct(conn));
+            }
+        }
+        let guard = TempDbCopy::copy_from(src)?;
+        let conn = guard.open_ro()?;
+        let _ = conn.pragma_update(None, "query_only", true);
+        Some(Self::TempCopy { conn, _guard: guard })
+    }
+
+    fn conn(&self) -> &Connection {
+        match self {
+            Self::Direct(c) => c,
+            Self::TempCopy { conn, .. } => conn,
+        }
+    }
+}
+
+impl Drop for SnapshotConn {
+    fn drop(&mut self) {
+        if let Self::Direct(conn) = self {
+            let _ = conn.execute_batch("COMMIT;");
+        }
+    }
+}
+
+#[derive(Clone)]
+struct FushiEvent {
+    media_kind: &'static str, // "book" | "audiobook" | "video" | "game"
+    media_key: String,
+    title: String,
+    language: &'static str, // "ja" | "en" | "other"
+    start_at_ms: i64,
+    fallback_date: Option<NaiveDate>,
+    duration_sec: f64,
+    chars: i64,
+}
+
+#[derive(Clone)]
+struct FushiSnapshot {
+    events: Vec<FushiEvent>,
+    book_count: usize,
+    video_count: usize,
+    game_count: usize,
+    english_events: usize,
+    deduped_rows: usize,
+}
+
+#[derive(Clone)]
+struct AnkiRevEvent {
+    rev_ms: i64,
+    sec: f64,
+    lang: &'static str,
+}
+
+#[derive(Clone)]
+struct AnkiMinedNote {
+    nid_ms: i64,
+    lang: &'static str,
+    studied: bool,
+    source: String,
+}
+
+#[derive(Clone)]
+struct AnkiSnapshot {
+    revs: Vec<AnkiRevEvent>,
+    mined: Vec<AnkiMinedNote>,
+}
+
+static FUSHI_CACHE: LazyLock<Mutex<Option<(FileStamp, Arc<FushiSnapshot>)>>> =
+    LazyLock::new(|| Mutex::new(None));
+static ANKI_CACHE: LazyLock<Mutex<Option<(FileStamp, Arc<AnkiSnapshot>)>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalSourcesInfo {
+    pub fushi_db_path: Option<String>,
+    pub fushi_connected: bool,
+    pub fushi_books: usize,
+    pub fushi_videos: usize,
+    pub fushi_games: usize,
+    pub fushi_english_events: usize,
+    pub anki_db_path: Option<String>,
+    pub anki_connected: bool,
+    pub anki_reviews: usize,
+    pub anki_mined: usize,
+}
+
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ReportSources {
@@ -61,6 +213,7 @@ pub struct ReportSources {
     pub fushi_db_path: Option<String>,
     pub anki_connected: bool,
     pub fushi_connected: bool,
+    pub fushi_deduped_rows: usize,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -150,6 +303,7 @@ pub struct BookReportItem {
     pub chars: i64,
     pub speed_cph: f64,
     pub origin: String,
+    pub media_kind: String,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -194,6 +348,15 @@ fn ms_to_shifted_date(ms: i64, day_start_hour: i32) -> Option<NaiveDate> {
     Some((dt - Duration::hours(i64::from(day_start_hour))).date_naive())
 }
 
+fn ms_to_shifted_date_minutes(ms: i64, reset_minutes: i64) -> Option<NaiveDate> {
+    let dt = Local.timestamp_millis_opt(ms).earliest()?;
+    Some((dt - Duration::minutes(reset_minutes)).date_naive())
+}
+
+fn today_shifted(day_start_hour: i32) -> NaiveDate {
+    (Local::now() - Duration::hours(i64::from(day_start_hour))).date_naive()
+}
+
 fn classify_deck_language(deck_name: &str) -> Option<&'static str> {
     let lower = deck_name.to_lowercase();
     if lower.starts_with("english mining")
@@ -215,6 +378,18 @@ fn classify_deck_language(deck_name: &str) -> Option<&'static str> {
         return Some("ja");
     }
     None
+}
+
+fn is_mining_deck(deck_name: &str) -> bool {
+    let lower = deck_name.to_lowercase();
+    // Exclude premade decks such as Kaishi 1.5k or Belldandy-OALD from manual mining counts
+    // (their review time is still counted via classify_deck_language).
+    lower == "lapis"
+        || lower.starts_with("lapis::")
+        || lower == "lapis-en"
+        || lower.starts_with("lapis-en::")
+        || lower == "english mining"
+        || lower.starts_with("english mining::")
 }
 
 fn matches_lang_filter(lang: &str, filter: &str) -> bool {
@@ -248,20 +423,53 @@ fn detect_anki_db() -> Option<PathBuf> {
             }
         }
     }
-    // Prefer the most recently modified collection.anki2
-    candidates.sort_by_key(|p| {
-        fs::metadata(p)
-            .and_then(|m| m.modified())
-            .ok()
-    });
+    candidates.sort_by_key(|p| fs::metadata(p).and_then(|m| m.modified()).ok());
     candidates.pop()
 }
 
 fn detect_fushi_db() -> Option<PathBuf> {
-    let candidates = [
+    let mut candidates = vec![
         PathBuf::from(r"D:\RUANJIAN\hibiki的数据\documents\audiobooks\support\fushi.db"),
     ];
+    if let Ok(user) = std::env::var("USERPROFILE") {
+        let base = PathBuf::from(user);
+        candidates.push(base.join(r"Documents\audiobooks\support\fushi.db"));
+        candidates.push(base.join(r"Documents\Fushi\support\fushi.db"));
+    }
     candidates.into_iter().find(|p| p.is_file())
+}
+
+fn has_cjk_or_kana(s: &str) -> bool {
+    s.chars()
+        .any(|c| matches!(c as u32, 0x3040..=0x30FF | 0x4E00..=0x9FFF | 0x3400..=0x4DBF))
+}
+
+fn looks_like_english_title(title: &str) -> bool {
+    if has_cjk_or_kana(title) {
+        return false;
+    }
+    let lower = title.to_lowercase();
+    // Anime release tags (BDrip / fansubs / Japanese romaji anime) are Japanese, not English
+    const ANIME_MARKERS: &[&str] = &[
+        "vcb-studio",
+        "snow-raws",
+        "dbd-raws",
+        "sbsup",
+        "sbsub",
+        "ma10p",
+        "jpn",
+        "conan",
+        "ririsa",
+        "bdrip",
+        "nced",
+        "ncop",
+        "toonsHub",
+        "supermarket",
+    ];
+    if ANIME_MARKERS.iter().any(|m| lower.contains(&m.to_lowercase())) {
+        return false;
+    }
+    title.chars().any(|c| c.is_ascii_alphabetic())
 }
 
 fn guess_book_language(title: &str, metadata_lang: Option<&str>) -> &'static str {
@@ -280,10 +488,7 @@ fn guess_book_language(title: &str, metadata_lang: Option<&str>) -> &'static str
         }
         return "other";
     }
-    let has_cjk_kana = title.chars().any(|c| {
-        matches!(c as u32, 0x3040..=0x30FF | 0x4E00..=0x9FFF | 0x3400..=0x4DBF)
-    });
-    if has_cjk_kana { "ja" } else { "en" }
+    if has_cjk_or_kana(title) { "ja" } else { "en" }
 }
 
 fn classify_fushi_language(
@@ -294,7 +499,10 @@ fn classify_fushi_language(
     profile_langs: &HashMap<i64, String>,
     book_profile_map: &HashMap<String, i64>,
 ) -> &'static str {
-    if let Some(&pid) = book_profile_map.get(media_key).or_else(|| book_profile_map.get(title))
+    // 1. Explicit per-book profile override in Fushi (highest priority, e.g. Harry Potter -> eng)
+    if let Some(&pid) = book_profile_map
+        .get(media_key)
+        .or_else(|| book_profile_map.get(title))
         && let Some(tag) = profile_langs.get(&pid)
     {
         let lang = guess_book_language(title, Some(tag));
@@ -302,17 +510,26 @@ fn classify_fushi_language(
             return lang;
         }
     }
-    let has_cjk_kana = title.chars().any(|c| {
-        matches!(c as u32, 0x3040..=0x30FF | 0x4E00..=0x9FFF | 0x3400..=0x4DBF)
-    });
-    if has_cjk_kana {
-        return "ja";
-    }
+    // 2. Explicit profile language on the study segment (respects user's English profile even for Chinese-titled items)
     if let Some(tag) = profile_langs.get(&profile_id) {
         let lang = guess_book_language(title, Some(tag));
-        if lang != "other" {
-            return lang;
+        if lang == "en" {
+            return "en";
         }
+        if lang == "ja" {
+            // Safeguard for English books accidentally opened under Japanese profile
+            if (media_kind == "book" || media_kind == "audiobook") && looks_like_english_title(title) {
+                return "en";
+            }
+            return "ja";
+        }
+    }
+    // 3. Legacy profile_id = 1 / unmapped fallback: distinguish Japanese vs English by script & anime markers
+    if has_cjk_or_kana(title) {
+        return "ja";
+    }
+    if looks_like_english_title(title) {
+        return "en";
     }
     if media_kind == "video" || media_kind == "game" || profile_id == 1 {
         return "ja";
@@ -362,7 +579,6 @@ fn source_from_tags(tags: &str) -> Option<String> {
         if IGNORED.contains(&lower.as_str()) {
             continue;
         }
-        // Strip leading category namespace such as "video::" or "Game::"
         let stripped = raw
             .split_once("::")
             .map(|(_, rest)| rest)
@@ -383,6 +599,559 @@ fn source_from_tags(tags: &str) -> Option<String> {
 fn week_monday(date: NaiveDate) -> NaiveDate {
     let offset = date.weekday().num_days_from_monday() as i64;
     date - Duration::days(offset)
+}
+
+fn load_fushi_snapshot_cached(path: &Path) -> Option<Arc<FushiSnapshot>> {
+    let stamp = FileStamp::of(path)?;
+    {
+        let cache = FUSHI_CACHE.lock().unwrap();
+        if let Some((cached_stamp, snap)) = cache.as_ref()
+            && *cached_stamp == stamp
+        {
+            return Some(Arc::clone(snap));
+        }
+    }
+    let handle = SnapshotConn::open(path)?;
+    let parsed = Arc::new(parse_fushi_snapshot(handle.conn())?);
+    let mut cache = FUSHI_CACHE.lock().unwrap();
+    *cache = Some((stamp, Arc::clone(&parsed)));
+    Some(parsed)
+}
+
+fn parse_fushi_snapshot(conn: &Connection) -> Option<FushiSnapshot> {
+    let mut active_profiles: HashSet<i64> = HashSet::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT id FROM profiles")
+        && let Ok(rows) = stmt.query_map([], |row| row.get::<_, i64>(0))
+    {
+        for id in rows.flatten() {
+            active_profiles.insert(id);
+        }
+    }
+
+    let mut profile_langs: HashMap<i64, String> = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT language_tag, profile_id FROM language_profiles")
+        && let Ok(rows) = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+    {
+        for (tag, pid) in rows.flatten() {
+            profile_langs.insert(pid, tag);
+        }
+    }
+
+    let mut book_profile_map: HashMap<String, i64> = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT book_key, profile_id FROM book_profiles")
+        && let Ok(rows) = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+    {
+        for (key, pid) in rows.flatten() {
+            book_profile_map.insert(key, pid);
+        }
+    }
+
+    let mut audiobook_keys: HashSet<String> = HashSet::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT book_key FROM audiobooks")
+        && let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0))
+    {
+        for key in rows.flatten() {
+            audiobook_keys.insert(key);
+        }
+    }
+
+    let mut tombstones: HashSet<(i64, String, String)> = HashSet::new();
+    if let Ok(mut stmt) =
+        conn.prepare("SELECT profile_id, media_kind, media_key FROM study_segment_tombstones")
+        && let Ok(rows) = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+    {
+        for item in rows.flatten() {
+            tombstones.insert(item);
+        }
+    }
+
+    let mut galgame_names: HashMap<String, (String, Option<String>)> = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT id, name, custom_data_json, language FROM galgames")
+        && let Ok(rows) = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0).unwrap_or_default(),
+                row.get::<_, String>(1).unwrap_or_default(),
+                row.get::<_, Option<String>>(2).ok().flatten(),
+                row.get::<_, Option<String>>(3).ok().flatten(),
+            ))
+        })
+    {
+        for (gid, name, custom_json, lang) in rows.flatten() {
+            let display_name = custom_json
+                .as_deref()
+                .and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
+                .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(str::to_string))
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(name);
+            galgame_names.insert(gid, (display_name, lang));
+        }
+    }
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT media_kind, media_key, title, start_at, date_key, duration_ms, chars, profile_id FROM study_segments",
+        )
+        .ok()?;
+    let mut raw_rows: Vec<(String, String, String, i64, String, i64, i64, i64)> = Vec::new();
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0).unwrap_or_default(),
+                row.get::<_, String>(1).unwrap_or_default(),
+                row.get::<_, String>(2).unwrap_or_default(),
+                row.get::<_, i64>(3).unwrap_or(0),
+                row.get::<_, String>(4).unwrap_or_default(),
+                row.get::<_, i64>(5).unwrap_or(0),
+                row.get::<_, i64>(6).unwrap_or(0),
+                row.get::<_, i64>(7).unwrap_or(0),
+            ))
+        })
+        .ok()?;
+    for item in rows {
+        let Ok(row) = item else {
+            return None;
+        };
+        raw_rows.push(row);
+    }
+
+    // Prioritize active profiles (e.g. profile 2/4) before legacy profile 1 so migration
+    // duplicates keep the active profile's language metadata and are never double-counted.
+    raw_rows.sort_by_key(|r| (!active_profiles.contains(&r.7), r.3));
+
+    // Only deduplicate legacy rows against active-profile rows using an exact cross-profile
+    // migration signature (timestamped segments within 5s bucket + matching duration & chars,
+    // or matching date_key + media_key when start_at is absent). Never discard distinct events
+    // belonging to the same active profile!
+    let mut active_sigs: HashSet<(String, String, String, i64, i64, i64)> = HashSet::new();
+    let mut events: Vec<FushiEvent> = Vec::with_capacity(raw_rows.len());
+    let mut deduped_rows = 0usize;
+    let mut book_titles: HashSet<String> = HashSet::new();
+    let mut video_titles: HashSet<String> = HashSet::new();
+    let mut game_titles: HashSet<String> = HashSet::new();
+    let mut english_events = 0usize;
+
+    for (kind, media_key, title, start_at, date_key, dur_ms, chars, profile_id) in raw_rows {
+        if tombstones.contains(&(profile_id, kind.clone(), media_key.clone())) {
+            continue;
+        }
+        let is_active_profile = active_profiles.contains(&profile_id);
+        let time_bucket = if start_at > 0 { start_at / 5_000 } else { -1 };
+        let sig_date = if start_at > 0 { String::new() } else { date_key.clone() };
+        let sig = (kind.clone(), title.clone(), sig_date, time_bucket, dur_ms, chars);
+        if is_active_profile {
+            active_sigs.insert(sig);
+        } else if start_at > 0 && active_sigs.contains(&sig) {
+            deduped_rows += 1;
+            continue;
+        }
+        let normalized_kind: &'static str = match kind.as_str() {
+            "book" => {
+                if audiobook_keys.contains(&media_key) || audiobook_keys.contains(&title) {
+                    "audiobook"
+                } else {
+                    "book"
+                }
+            }
+            "audiobook" => "audiobook",
+            "video" => "video",
+            "game" => "game",
+            _ => continue,
+        };
+        let canonical_title = if normalized_kind == "game" {
+            galgame_names
+                .get(&media_key)
+                .map(|(n, _)| n.clone())
+                .unwrap_or_else(|| title.clone())
+        } else {
+            title.clone()
+        };
+        let canonical_key = if normalized_kind == "game" && !media_key.is_empty() {
+            format!("game/{media_key}")
+        } else if media_key.is_empty() {
+            canonical_title.clone()
+        } else {
+            media_key.clone()
+        };
+        let lang = if normalized_kind == "game"
+            && let Some((_, Some(g_lang))) = galgame_names.get(&media_key)
+            && !g_lang.trim().is_empty()
+        {
+            guess_book_language(&canonical_title, Some(g_lang))
+        } else {
+            classify_fushi_language(
+                &canonical_title,
+                &media_key,
+                normalized_kind,
+                profile_id,
+                &profile_langs,
+                &book_profile_map,
+            )
+        };
+        match normalized_kind {
+            "book" | "audiobook" => {
+                book_titles.insert(canonical_key.clone());
+            }
+            "video" => {
+                video_titles.insert(canonical_key.clone());
+            }
+            "game" => {
+                game_titles.insert(canonical_key.clone());
+            }
+            _ => {}
+        }
+        if lang == "en" {
+            english_events += 1;
+        }
+        let fallback_date = NaiveDate::parse_from_str(&date_key, "%Y-%m-%d").ok();
+        events.push(FushiEvent {
+            media_kind: normalized_kind,
+            media_key: canonical_key,
+            title: canonical_title,
+            language: lang,
+            start_at_ms: start_at,
+            fallback_date,
+            duration_sec: (dur_ms.max(0) as f64) / 1000.0,
+            chars: chars.max(0),
+        });
+    }
+
+    // Also load Fushi's galgame_sessions (real playtime in seconds; study_segments for games only records chars!)
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT gs.game_id, COALESCE(NULLIF(gs.game_title, ''), g.name, gs.game_id), gs.start_ms, gs.duration_seconds, gs.date_key, gs.profile_id, g.language FROM galgame_sessions gs LEFT JOIN galgames g ON g.id = gs.game_id",
+    ) && let Ok(rows) = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0).unwrap_or_default(),
+            row.get::<_, String>(1).unwrap_or_default(),
+            row.get::<_, i64>(2).unwrap_or(0),
+            row.get::<_, i64>(3).unwrap_or(0),
+            row.get::<_, String>(4).unwrap_or_default(),
+            row.get::<_, i64>(5).unwrap_or(0),
+            row.get::<_, Option<String>>(6).ok().flatten(),
+        ))
+    }) {
+        for (game_id, fallback_name, start_ms, dur_sec, date_key, profile_id, g_lang) in
+            rows.flatten()
+        {
+            if dur_sec <= 0 {
+                continue;
+            }
+            let display_name = galgame_names
+                .get(&game_id)
+                .map(|(n, _)| n.clone())
+                .unwrap_or(fallback_name);
+            let lang = match g_lang.as_deref() {
+                Some(tag) if !tag.trim().is_empty() => guess_book_language(&display_name, Some(tag)),
+                _ => classify_fushi_language(
+                    &display_name,
+                    &game_id,
+                    "game",
+                    profile_id,
+                    &profile_langs,
+                    &book_profile_map,
+                ),
+            };
+            let canonical_key = format!("game/{game_id}");
+            game_titles.insert(canonical_key.clone());
+            if lang == "en" {
+                english_events += 1;
+            }
+            events.push(FushiEvent {
+                media_kind: "game",
+                media_key: canonical_key,
+                title: display_name,
+                language: lang,
+                start_at_ms: start_ms,
+                fallback_date: NaiveDate::parse_from_str(&date_key, "%Y-%m-%d").ok(),
+                duration_sec: dur_sec as f64,
+                chars: 0,
+            });
+        }
+    }
+
+    Some(FushiSnapshot {
+        events,
+        book_count: book_titles.len(),
+        video_count: video_titles.len(),
+        game_count: game_titles.len(),
+        english_events,
+        deduped_rows,
+    })
+}
+
+fn load_anki_snapshot_cached(path: &Path) -> Option<Arc<AnkiSnapshot>> {
+    let stamp = FileStamp::of(path)?;
+    {
+        let cache = ANKI_CACHE.lock().unwrap();
+        if let Some((cached_stamp, snap)) = cache.as_ref()
+            && *cached_stamp == stamp
+        {
+            return Some(Arc::clone(snap));
+        }
+    }
+    let handle = SnapshotConn::open(path)?;
+    let parsed = Arc::new(parse_anki_snapshot(handle.conn())?);
+    let mut cache = ANKI_CACHE.lock().unwrap();
+    *cache = Some((stamp, Arc::clone(&parsed)));
+    Some(parsed)
+}
+
+fn parse_anki_snapshot(conn: &Connection) -> Option<AnkiSnapshot> {
+    let mut deck_lang: HashMap<i64, &'static str> = HashMap::new();
+    let mut mining_decks: HashMap<i64, &'static str> = HashMap::new();
+    {
+        let mut stmt = conn.prepare("SELECT id, name FROM decks").ok()?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+            .ok()?;
+        for row in rows {
+            let (did, raw_name) = row.ok()?;
+            let name = raw_name.replace('\u{1f}', "::");
+            if let Some(lang) = classify_deck_language(&name) {
+                deck_lang.insert(did, lang);
+                if is_mining_deck(&name) {
+                    mining_decks.insert(did, lang);
+                }
+            }
+        }
+    }
+
+    let mut card_deck: HashMap<i64, i64> = HashMap::new();
+    let mut mining_note_info: HashMap<i64, (&'static str, bool)> = HashMap::new();
+    {
+        let mut stmt = conn.prepare("SELECT id, nid, did, reps FROM cards").ok()?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })
+            .ok()?;
+        for row in rows {
+            let (cid, nid, did, reps) = row.ok()?;
+            card_deck.insert(cid, did);
+            if let Some(&lang) = mining_decks.get(&did) {
+                let entry = mining_note_info.entry(nid).or_insert((lang, false));
+                if reps > 0 {
+                    entry.1 = true;
+                }
+            }
+        }
+    }
+
+    let mut misc_ord: HashMap<i64, usize> = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT ntid, ord, name FROM fields")
+        && let Ok(rows) = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?.max(0) as usize,
+                row.get::<_, String>(2)?,
+            ))
+        })
+    {
+        for (ntid, ord, name) in rows.flatten() {
+            if name.eq_ignore_ascii_case("MiscInfo") {
+                misc_ord.insert(ntid, ord);
+            }
+        }
+    }
+
+    let mut revs: Vec<AnkiRevEvent> = Vec::new();
+    {
+        let mut stmt = conn.prepare("SELECT id, cid, time FROM revlog").ok()?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .ok()?;
+        for row in rows {
+            let (rev_ms, cid, time_ms) = row.ok()?;
+            let Some(&did) = card_deck.get(&cid) else {
+                continue;
+            };
+            let Some(&lang) = deck_lang.get(&did) else {
+                continue;
+            };
+            revs.push(AnkiRevEvent {
+                rev_ms,
+                sec: (time_ms.clamp(0, 60_000) as f64) / 1000.0,
+                lang,
+            });
+        }
+    }
+
+    // Only materialize large `flds` text for notes belonging to mining decks!
+    let mut mined: Vec<AnkiMinedNote> = Vec::with_capacity(mining_note_info.len());
+    {
+        let mut stmt = conn
+            .prepare("SELECT id, mid, tags, flds FROM notes")
+            .ok()?;
+        let mut rows = stmt.query([]).ok()?;
+        loop {
+            let row = match rows.next() {
+                Ok(Some(row)) => row,
+                Ok(None) => break,
+                Err(_) => return None,
+            };
+            let nid: i64 = row.get(0).ok()?;
+            let Some(&(lang, studied)) = mining_note_info.get(&nid) else {
+                continue;
+            };
+            let mid: i64 = row.get(1).ok()?;
+            let tags: String = row.get(2).ok()?;
+            let flds: String = row.get(3).ok()?;
+            let source = misc_ord
+                .get(&mid)
+                .and_then(|&ord| flds.split('\u{1f}').nth(ord))
+                .and_then(clean_misc_source)
+                .or_else(|| source_from_tags(&tags))
+                .unwrap_or_else(|| "未标注来源".to_string());
+            mined.push(AnkiMinedNote {
+                nid_ms: nid,
+                lang,
+                studied,
+                source,
+            });
+        }
+    }
+
+    Some(AnkiSnapshot { revs, mined })
+}
+
+#[tauri::command(async)]
+pub fn detect_external_sources(
+    fushi_db_path: Option<String>,
+    anki_db_path: Option<String>,
+) -> ExternalSourcesInfo {
+    let resolved_fushi = fushi_db_path
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(detect_fushi_db);
+    let resolved_anki = anki_db_path
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(detect_anki_db);
+
+    let mut info = ExternalSourcesInfo {
+        fushi_db_path: resolved_fushi
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned()),
+        anki_db_path: resolved_anki
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+
+    if let Some(ref fp) = resolved_fushi
+        && let Some(snap) = load_fushi_snapshot_cached(fp)
+    {
+        info.fushi_connected = true;
+        info.fushi_books = snap.book_count;
+        info.fushi_videos = snap.video_count;
+        info.fushi_games = snap.game_count;
+        info.fushi_english_events = snap.english_events;
+    }
+
+    if let Some(ref ap) = resolved_anki
+        && let Some(snap) = load_anki_snapshot_cached(ap)
+    {
+        info.anki_connected = true;
+        info.anki_reviews = snap.revs.len();
+        info.anki_mined = snap.mined.len();
+    }
+
+    info
+}
+
+/// Expose deduplicated Fushi anime, galgame, audiobook, and English/JA reading history
+/// as `BookStatistics` entries so Belldandy's Daily Goal & Daily Statistics include Fushi!
+#[tauri::command(async)]
+pub fn load_fushi_statistics(
+    reset_time: i64,
+    fushi_db_path: Option<String>,
+) -> Vec<BookStatistics> {
+    let resolved_fushi = fushi_db_path
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(detect_fushi_db);
+    let Some(fp) = resolved_fushi else {
+        return Vec::new();
+    };
+    let Some(snap) = load_fushi_snapshot_cached(&fp) else {
+        return Vec::new();
+    };
+
+    // Group strictly by (media_kind, media_key, language) so Svelte keys are guaranteed unique
+    // and games merge study_segments (chars) + galgame_sessions (duration) cleanly by game_id.
+    type ItemKey = (&'static str, String, &'static str);
+    let mut grouped: HashMap<ItemKey, (String, BTreeMap<String, (f64, i64)>)> = HashMap::new();
+
+    for ev in &snap.events {
+        if ev.duration_sec <= 0.0 && ev.chars <= 0 {
+            continue;
+        }
+        let date = if ev.start_at_ms > 0 {
+            ms_to_shifted_date_minutes(ev.start_at_ms, reset_time)
+        } else {
+            ev.fallback_date
+        };
+        let Some(date) = date else {
+            continue;
+        };
+        let date_key = date.format("%Y-%m-%d").to_string();
+        let entry = grouped
+            .entry((ev.media_kind, ev.media_key.clone(), ev.language))
+            .or_insert_with(|| (ev.title.clone(), BTreeMap::new()));
+        if !ev.title.trim().is_empty() {
+            entry.0 = ev.title.clone();
+        }
+        let day_entry = entry.1.entry(date_key).or_insert((0.0, 0));
+        day_entry.0 += ev.duration_sec;
+        day_entry.1 += ev.chars;
+    }
+
+    grouped
+        .into_iter()
+        .map(|((kind, key, lang), (title, day_map))| {
+            let days = day_map
+                .into_iter()
+                .filter(|(_, (sec, chars))| *sec > 0.0 || *chars > 0)
+                .map(|(date_key, (reading_time, characters_read))| ReadingDay {
+                    date_key,
+                    characters_read,
+                    reading_time,
+                })
+                .collect();
+            BookStatistics {
+                id: format!("fushi:{kind}:{lang}:{key}"),
+                folder: String::new(),
+                title,
+                cover: false,
+                is_deleted: false,
+                book_language: Some(lang.to_string()),
+                origin: Some("fushi".to_string()),
+                media_kind: Some(kind.to_string()),
+                days,
+            }
+        })
+        .filter(|item| !item.days.is_empty())
+        .collect()
 }
 
 #[tauri::command(async)]
@@ -406,9 +1175,10 @@ pub fn build_learning_report(
     let use_fushi = include_fushi.unwrap_or(true);
 
     let mut daily: BTreeMap<NaiveDate, DailyBucket> = BTreeMap::new();
-    let mut book_totals: HashMap<(String, String, String, String), (f64, i64)> = HashMap::new();
+    // (stable_key, lang, origin, media_kind) -> (title, sec, chars)
+    let mut book_totals: HashMap<(String, String, String, String), (String, f64, i64)> =
+        HashMap::new();
     let mut mining_source_map: HashMap<(String, String), (i64, i64)> = HashMap::new();
-
     let mut sources = ReportSources::default();
 
     // 1. Belldandy Desktop Books (live + statistics archive)
@@ -433,6 +1203,7 @@ pub fn build_learning_report(
         }
         let has_audio = path.join("sasayaki_match.json").is_file()
             || path.join("sasayaki_playback.json").is_file();
+        let media_kind = if has_audio { "audiobook" } else { "book" };
         let book_key = meta.folder.clone();
         let mut had_activity = false;
         for change in sessions.values() {
@@ -463,67 +1234,167 @@ pub fn build_learning_report(
             let entry_book = book_totals
                 .entry((
                     book_key.clone(),
-                    title.clone(),
                     book_lang.to_string(),
                     "Belldandy".to_string(),
+                    media_kind.to_string(),
                 ))
-                .or_default();
-            entry_book.0 += session.reading_time;
-            entry_book.1 += session.characters_read;
+                .or_insert_with(|| (title.clone(), 0.0, 0));
+            entry_book.1 += session.reading_time;
+            entry_book.2 += session.characters_read;
         }
         if had_activity {
             sources.belldandy_books += 1;
         }
     }
 
-    // 2. Fushi historical archive (optional, safe read-only temp copy)
+    // 2. Fushi historical & live data (cached in memory, SQLite Online Backup snapshot)
     let resolved_fushi = fushi_db_path
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
         .or_else(detect_fushi_db);
-    sources.fushi_db_path = resolved_fushi.as_ref().map(|p| p.to_string_lossy().into_owned());
+    sources.fushi_db_path = resolved_fushi
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned());
     if use_fushi
         && let Some(ref fpath) = resolved_fushi
-        && let Some(tmp) = TempDbCopy::copy_from(fpath)
-        && let Some(conn) = tmp.open_ro()
+        && let Some(snap) = load_fushi_snapshot_cached(fpath)
     {
-        sources.fushi_connected = collect_fushi_stats(
-            &conn,
-            lang_filter,
-            reset_hour,
-            &mut daily,
-            &mut book_totals,
-        );
+        sources.fushi_connected = true;
+        sources.fushi_deduped_rows = snap.deduped_rows;
+        for ev in &snap.events {
+            if !matches_lang_filter(ev.language, lang_filter) {
+                continue;
+            }
+            let date = if ev.start_at_ms > 0 {
+                ms_to_shifted_date(ev.start_at_ms, reset_hour)
+            } else {
+                ev.fallback_date
+            };
+            let Some(date) = date else {
+                continue;
+            };
+            let bucket = daily.entry(date).or_default();
+            match ev.media_kind {
+                "book" => {
+                    bucket.reading_sec += ev.duration_sec;
+                    if ev.chars > 0 {
+                        bucket.chars += ev.chars;
+                        if ev.duration_sec >= 10.0 {
+                            bucket.speed_chars += ev.chars;
+                            bucket.speed_sec += ev.duration_sec;
+                        }
+                    }
+                    let entry = book_totals
+                        .entry((
+                            ev.media_key.clone(),
+                            ev.language.to_string(),
+                            "Fushi".to_string(),
+                            "book".to_string(),
+                        ))
+                        .or_insert_with(|| (ev.title.clone(), 0.0, 0));
+                    entry.1 += ev.duration_sec;
+                    entry.2 += ev.chars;
+                }
+                "audiobook" => {
+                    bucket.audiobook_sec += ev.duration_sec;
+                    if ev.chars > 0 {
+                        bucket.chars += ev.chars;
+                        if ev.duration_sec >= 10.0 {
+                            bucket.speed_chars += ev.chars;
+                            bucket.speed_sec += ev.duration_sec;
+                        }
+                    }
+                    let entry = book_totals
+                        .entry((
+                            ev.media_key.clone(),
+                            ev.language.to_string(),
+                            "Fushi".to_string(),
+                            "audiobook".to_string(),
+                        ))
+                        .or_insert_with(|| (ev.title.clone(), 0.0, 0));
+                    entry.1 += ev.duration_sec;
+                    entry.2 += ev.chars;
+                }
+                "video" => {
+                    bucket.video_sec += ev.duration_sec;
+                }
+                "game" => {
+                    bucket.game_sec += ev.duration_sec;
+                    if ev.chars > 0 {
+                        bucket.chars += ev.chars;
+                    }
+                    let entry = book_totals
+                        .entry((
+                            ev.media_key.clone(),
+                            ev.language.to_string(),
+                            "Fushi".to_string(),
+                            "game".to_string(),
+                        ))
+                        .or_insert_with(|| (ev.title.clone(), 0.0, 0));
+                    entry.1 += ev.duration_sec;
+                    entry.2 += ev.chars;
+                }
+                _ => {}
+            }
+        }
     }
 
-    // 3. Anki collection.anki2 (safe read-only temp copy, zero unicase SQL dependency)
+    // 3. Anki collection.anki2 (cached in memory, SQLite Online Backup snapshot)
     let resolved_anki = anki_db_path
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
         .or_else(detect_anki_db);
-    sources.anki_db_path = resolved_anki.as_ref().map(|p| p.to_string_lossy().into_owned());
+    sources.anki_db_path = resolved_anki
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned());
     let mut total_mined = 0i64;
     let mut studied_mined = 0i64;
 
     if use_anki
         && let Some(ref apath) = resolved_anki
-        && let Some(tmp) = TempDbCopy::copy_from(apath)
-        && let Some(conn) = tmp.open_ro()
+        && let Some(snap) = load_anki_snapshot_cached(apath)
     {
-        sources.anki_connected = collect_anki_stats(
-            &conn,
-            lang_filter,
-            reset_hour,
-            &mut daily,
-            &mut mining_source_map,
-            &mut total_mined,
-            &mut studied_mined,
-        );
+        sources.anki_connected = true;
+        for rev in &snap.revs {
+            if !matches_lang_filter(rev.lang, lang_filter) {
+                continue;
+            }
+            let Some(date) = ms_to_shifted_date(rev.rev_ms, reset_hour) else {
+                continue;
+            };
+            daily.entry(date).or_default().anki_sec += rev.sec;
+        }
+        for note in &snap.mined {
+            if !matches_lang_filter(note.lang, lang_filter) {
+                continue;
+            }
+            let Some(date) = ms_to_shifted_date(note.nid_ms, reset_hour) else {
+                continue;
+            };
+            let bucket = daily.entry(date).or_default();
+            if note.lang == "ja" {
+                bucket.mined_ja += 1;
+            } else {
+                bucket.mined_en += 1;
+            }
+            total_mined += 1;
+            if note.studied {
+                studied_mined += 1;
+            }
+            let stat = mining_source_map
+                .entry((note.source.clone(), note.lang.to_string()))
+                .or_default();
+            stat.0 += 1;
+            if note.studied {
+                stat.1 += 1;
+            }
+        }
     }
 
     Ok(assemble_report(
         lang_filter,
         reset_hour,
+        today_shifted(reset_hour),
         sources,
         &daily,
         &book_totals,
@@ -533,292 +1404,14 @@ pub fn build_learning_report(
     ))
 }
 
-fn collect_fushi_stats(
-    conn: &Connection,
-    lang_filter: &str,
-    reset_hour: i32,
-    daily: &mut BTreeMap<NaiveDate, DailyBucket>,
-    book_totals: &mut HashMap<(String, String, String, String), (f64, i64)>,
-) -> bool {
-    let mut profile_langs: HashMap<i64, String> = HashMap::new();
-    if let Ok(mut stmt) = conn.prepare("SELECT language_tag, profile_id FROM language_profiles")
-        && let Ok(rows) = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-        })
-    {
-        for (tag, pid) in rows.flatten() {
-            profile_langs.insert(pid, tag);
-        }
-    }
-    let mut book_profile_map: HashMap<String, i64> = HashMap::new();
-    if let Ok(mut stmt) = conn.prepare("SELECT book_key, profile_id FROM book_profiles")
-        && let Ok(rows) = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-        })
-    {
-        for (key, pid) in rows.flatten() {
-            book_profile_map.insert(key, pid);
-        }
-    }
-
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT media_kind, media_key, title, start_at, date_key, duration_ms, chars, profile_id FROM study_segments",
-    ) else {
-        return false;
-    };
-    let Ok(rows) = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0).unwrap_or_default(),
-            row.get::<_, String>(1).unwrap_or_default(),
-            row.get::<_, String>(2).unwrap_or_default(),
-            row.get::<_, i64>(3).unwrap_or(0),
-            row.get::<_, String>(4).unwrap_or_default(),
-            row.get::<_, i64>(5).unwrap_or(0),
-            row.get::<_, i64>(6).unwrap_or(0),
-            row.get::<_, i64>(7).unwrap_or(0),
-        ))
-    }) else {
-        return false;
-    };
-
-    let mut query_ok = true;
-    for item in rows {
-        let Ok((kind, media_key, title, start_at, date_key, dur_ms, chars, profile_id)) = item else {
-            query_ok = false;
-            continue;
-        };
-        let date = if start_at > 0 {
-            ms_to_shifted_date(start_at, reset_hour)
-        } else {
-            NaiveDate::parse_from_str(&date_key, "%Y-%m-%d").ok()
-        };
-        let Some(date) = date else {
-            continue;
-        };
-        let item_lang = classify_fushi_language(
-            &title,
-            &media_key,
-            &kind,
-            profile_id,
-            &profile_langs,
-            &book_profile_map,
-        );
-        if !matches_lang_filter(item_lang, lang_filter) {
-            continue;
-        }
-        let sec = (dur_ms.max(0) as f64) / 1000.0;
-        let bucket = daily.entry(date).or_default();
-        match kind.as_str() {
-            "book" => {
-                bucket.reading_sec += sec;
-                if chars > 0 {
-                    bucket.chars += chars;
-                    if sec >= 10.0 {
-                        bucket.speed_chars += chars;
-                        bucket.speed_sec += sec;
-                    }
-                }
-                let key = if media_key.is_empty() { title.clone() } else { media_key };
-                let entry_book = book_totals
-                    .entry((key, title, item_lang.to_string(), "Fushi".to_string()))
-                    .or_default();
-                entry_book.0 += sec;
-                entry_book.1 += chars;
-            }
-            "audiobook" => {
-                bucket.audiobook_sec += sec;
-            }
-            "video" => {
-                bucket.video_sec += sec;
-            }
-            "game" => {
-                bucket.game_sec += sec;
-            }
-            _ => {}
-        }
-    }
-    query_ok
-}
-
-fn collect_anki_stats(
-    conn: &Connection,
-    lang_filter: &str,
-    reset_hour: i32,
-    daily: &mut BTreeMap<NaiveDate, DailyBucket>,
-    mining_source_map: &mut HashMap<(String, String), (i64, i64)>,
-    total_mined: &mut i64,
-    studied_mined: &mut i64,
-) -> bool {
-    let mut anki_ok = true;
-    let mut deck_lang: HashMap<i64, &'static str> = HashMap::new();
-    let mut mining_decks: HashMap<i64, &'static str> = HashMap::new();
-    if let Ok(mut stmt) = conn.prepare("SELECT id, name FROM decks")
-        && let Ok(rows) = stmt.query_map([], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-        })
-    {
-        for row in rows {
-            let Ok((did, raw_name)) = row else {
-                anki_ok = false;
-                continue;
-            };
-            let name = raw_name.replace('\u{1f}', "::");
-            if let Some(lang) = classify_deck_language(&name) {
-                deck_lang.insert(did, lang);
-                let lower = name.to_lowercase();
-                if lower == "lapis"
-                    || lower.starts_with("lapis::")
-                    || lower == "english mining"
-                    || lower.starts_with("english mining::")
-                {
-                    mining_decks.insert(did, lang);
-                }
-            }
-        }
-    } else {
-        anki_ok = false;
-    }
-
-    let mut card_deck: HashMap<i64, i64> = HashMap::new();
-    let mut mining_note_info: HashMap<i64, (&'static str, bool)> = HashMap::new();
-    if let Ok(mut stmt) = conn.prepare("SELECT id, nid, did, reps FROM cards")
-        && let Ok(rows) = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, i64>(3)?,
-            ))
-        })
-    {
-        for row in rows {
-            let Ok((cid, nid, did, reps)) = row else {
-                anki_ok = false;
-                continue;
-            };
-            card_deck.insert(cid, did);
-            if let Some(&lang) = mining_decks.get(&did) {
-                let entry = mining_note_info.entry(nid).or_insert((lang, false));
-                if reps > 0 {
-                    entry.1 = true;
-                }
-            }
-        }
-    } else {
-        anki_ok = false;
-    }
-
-    let mut misc_ord: HashMap<i64, usize> = HashMap::new();
-    if let Ok(mut stmt) = conn.prepare("SELECT ntid, ord, name FROM fields")
-        && let Ok(rows) = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?.max(0) as usize,
-                row.get::<_, String>(2)?,
-            ))
-        })
-    {
-        for (ntid, ord, name) in rows.flatten() {
-            if name.eq_ignore_ascii_case("MiscInfo") {
-                misc_ord.insert(ntid, ord);
-            }
-        }
-    }
-
-    if let Ok(mut stmt) = conn.prepare("SELECT id, cid, time FROM revlog")
-        && let Ok(rows) = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, i64>(2)?,
-            ))
-        })
-    {
-        for row in rows {
-            let Ok((rev_ms, cid, time_ms)) = row else {
-                anki_ok = false;
-                continue;
-            };
-            let Some(&did) = card_deck.get(&cid) else {
-                continue;
-            };
-            let Some(&lang) = deck_lang.get(&did) else {
-                continue;
-            };
-            if !matches_lang_filter(lang, lang_filter) {
-                continue;
-            }
-            let Some(date) = ms_to_shifted_date(rev_ms, reset_hour) else {
-                continue;
-            };
-            let sec = (time_ms.clamp(0, 60_000) as f64) / 1000.0;
-            daily.entry(date).or_default().anki_sec += sec;
-        }
-    } else {
-        anki_ok = false;
-    }
-
-    if let Ok(mut stmt) = conn.prepare("SELECT id, mid, tags, flds FROM notes")
-        && let Ok(rows) = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })
-    {
-        for row in rows {
-            let Ok((nid, mid, tags, flds)) = row else {
-                anki_ok = false;
-                continue;
-            };
-            let Some(&(lang, studied)) = mining_note_info.get(&nid) else {
-                continue;
-            };
-            if !matches_lang_filter(lang, lang_filter) {
-                continue;
-            }
-            let Some(date) = ms_to_shifted_date(nid, reset_hour) else {
-                continue;
-            };
-            let bucket = daily.entry(date).or_default();
-            if lang == "ja" {
-                bucket.mined_ja += 1;
-            } else {
-                bucket.mined_en += 1;
-            }
-            *total_mined += 1;
-            if studied {
-                *studied_mined += 1;
-            }
-            let source_name = misc_ord
-                .get(&mid)
-                .and_then(|&ord| flds.split('\u{1f}').nth(ord))
-                .and_then(clean_misc_source)
-                .or_else(|| source_from_tags(&tags))
-                .unwrap_or_else(|| "未标注来源".to_string());
-            let stat = mining_source_map
-                .entry((source_name, lang.to_string()))
-                .or_default();
-            stat.0 += 1;
-            if studied {
-                stat.1 += 1;
-            }
-        }
-    } else {
-        anki_ok = false;
-    }
-    anki_ok
-}
-
 #[allow(clippy::too_many_arguments)]
 fn assemble_report(
     lang_filter: &str,
     day_start_hour: i32,
+    today: NaiveDate,
     sources: ReportSources,
     daily: &BTreeMap<NaiveDate, DailyBucket>,
-    book_totals: &HashMap<(String, String, String, String), (f64, i64)>,
+    book_totals: &HashMap<(String, String, String, String), (String, f64, i64)>,
     mining_source_map: &HashMap<(String, String), (i64, i64)>,
     total_mined: i64,
     studied_mined: i64,
@@ -864,15 +1457,15 @@ fn assemble_report(
     let mut recent4w_mined = 0i64;
     let mut recent4w_days = 0usize;
     if let (Some(start), Some(end)) = (start_date, end_date) {
-        let cutoff = (end - Duration::days(27)).max(start);
-        recent4w_days = (end - cutoff).num_days().max(0) as usize + 1;
-        for (&d, b) in daily.range(cutoff..=end) {
-            let _ = d;
+        // Anchor "last 4 weeks" to today (or end if data is ahead of system clock) so idle weeks are reflected honestly.
+        let window_end = today.max(end);
+        let cutoff = (window_end - Duration::days(27)).max(start);
+        recent4w_days = (window_end - cutoff).num_days().max(0) as usize + 1;
+        for (_, b) in daily.range(cutoff..=window_end) {
             recent4w_sec += b.anki_sec + b.reading_sec + b.audiobook_sec + b.video_sec + b.game_sec;
             recent4w_mined += b.mined_ja + b.mined_en;
         }
 
-        // Group calendar range into contiguous Monday-anchored weeks (matching Sherlock)
         let mut wk = week_monday(start);
         let mut cum_anki = 0.0;
         let mut cum_read = 0.0;
@@ -987,8 +1580,10 @@ fn assemble_report(
 
     let mut top_books: Vec<BookReportItem> = book_totals
         .iter()
-        .filter(|(_, (sec, chars))| *sec >= 60.0 || *chars >= 500)
-        .map(|((_, title, lang, origin), &(sec, chars))| {
+        .filter(|(_, (_, sec, chars))| *sec >= 60.0 || *chars >= 500)
+        .map(|((_, lang, origin, kind), (title, sec, chars))| {
+            let sec = *sec;
+            let chars = *chars;
             let hours = sec / 3600.0;
             let speed_cph = if hours > 0.05 && chars > 0 {
                 (chars as f64 / hours).round()
@@ -1002,15 +1597,20 @@ fn assemble_report(
                 chars,
                 speed_cph,
                 origin: origin.clone(),
+                media_kind: kind.clone(),
             }
         })
         .collect();
     top_books.sort_by(|a, b| b.hours.total_cmp(&a.hours));
-    top_books.truncate(20);
+    top_books.truncate(25);
 
     let summary = ReportSummary {
-        start_date: start_date.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default(),
-        end_date: end_date.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default(),
+        start_date: start_date
+            .map(|d| d.format("%Y-%m-%d").to_string())
+            .unwrap_or_default(),
+        end_date: end_date
+            .map(|d| d.format("%Y-%m-%d").to_string())
+            .unwrap_or_default(),
         total_days,
         total_hours: round1(total_sec / 3600.0),
         daily_avg_min: if total_days > 0 {
@@ -1128,8 +1728,8 @@ pub fn export_learning_report_html(
   <div class="chart-box"><svg id="mining-svg" viewBox="0 0 920 230"></svg></div>
   <h2>挖矿词源与学习完成度（Studied / Mined）</h2>
   <table><thead><tr><th>来源作品</th><th>语种</th><th>已学 / 已挖</th><th>进度</th><th class="num">完成率</th></tr></thead><tbody id="sources-tbody"></tbody></table>
-  <h2>书籍阅读明细（Top 20）</h2>
-  <table><thead><tr><th>书名</th><th>来源</th><th class="num">累计时长</th><th class="num">累计字数</th><th class="num">均速 (字/时)</th></tr></thead><tbody id="books-tbody"></tbody></table>
+  <h2>书籍与作品明细（Top 25）</h2>
+  <table><thead><tr><th>作品</th><th>来源</th><th class="num">累计时长</th><th class="num">累计字数</th><th class="num">均速 (字/时)</th></tr></thead><tbody id="books-tbody"></tbody></table>
 </div>
 <div class="tooltip" id="tip"></div>
 <script>
@@ -1147,6 +1747,7 @@ document.getElementById('time-kpis').innerHTML = `
   <span>读小说 <b>${{S.readingHours}} h</b></span>
   <span>听有声书 <b>${{S.audiobookHours}} h</b></span>
   <span>看番 <b>${{S.videoHours}} h</b></span>
+  <span>Galgame <b>${{S.gameHours}} h</b></span>
 `;
 const seriesDefs = [
   {{ key:'anki', label:'背单词', color:'#4da3ff' }},
@@ -1298,6 +1899,33 @@ mod tests {
         assert_eq!(classify_deck_language("Belldandy-OALD::01-Stage1"), Some("en"));
         assert_eq!(classify_deck_language("考公::政治理论"), None);
         assert_eq!(classify_deck_language("结构化::母题"), None);
+        assert!(is_mining_deck("Lapis"));
+        assert!(is_mining_deck("Lapis-EN"));
+        assert!(is_mining_deck("English Mining"));
+        assert!(!is_mining_deck("Belldandy-OALD::01"));
+    }
+
+    #[test]
+    fn fushi_language_respects_explicit_profile_over_cjk_title() {
+        let mut profile_langs = HashMap::new();
+        profile_langs.insert(2, "en".to_string());
+        profile_langs.insert(4, "ja".to_string());
+        let book_profiles = HashMap::new();
+        // Chinese-titled item under English profile stays English!
+        assert_eq!(
+            classify_fushi_language("英文播客精选", "pod-1", "video", 2, &profile_langs, &book_profiles),
+            "en"
+        );
+        // English book accidentally opened under JA profile still classified as EN
+        assert_eq!(
+            classify_fushi_language("1 - Harry Potter and the Philosopher's Stone", "hp1", "book", 4, &profile_langs, &book_profiles),
+            "en"
+        );
+        // Anime release with ASCII filename under JA/legacy profile stays JA
+        assert_eq!(
+            classify_fushi_language("[VCB-Studio] 2.5-jigen no Ririsa [08][Ma10p_1080p]", "v1", "video", 1, &profile_langs, &book_profiles),
+            "ja"
+        );
     }
 
     #[test]
@@ -1329,12 +1957,14 @@ mod tests {
         let report = assemble_report(
             "ja",
             5,
+            d2,
             ReportSources {
                 belldandy_books: 1,
                 anki_db_path: Some(r"C:\secret\user\collection.anki2".into()),
                 fushi_db_path: Some(r"D:\secret\fushi.db".into()),
                 anki_connected: true,
                 fushi_connected: true,
+                fushi_deduped_rows: 0,
             },
             &daily,
             &HashMap::new(),
@@ -1352,8 +1982,12 @@ mod tests {
         assert_eq!(report.weekly_time.len(), 1);
         assert_eq!(report.cumulative_time[0].total, 3.0);
 
-        let out = std::env::temp_dir().join(format!("belldandy-report-test-{}.html", uuid::Uuid::new_v4()));
-        export_learning_report_html(report, out.to_string_lossy().into_owned(), Some(false)).unwrap();
+        let out = std::env::temp_dir().join(format!(
+            "belldandy-report-test-{}.html",
+            uuid::Uuid::new_v4()
+        ));
+        export_learning_report_html(report, out.to_string_lossy().into_owned(), Some(false))
+            .unwrap();
         let html = fs::read_to_string(&out).unwrap();
         let _ = fs::remove_file(&out);
         assert!(!html.contains("collection.anki2"));
@@ -1364,68 +1998,34 @@ mod tests {
     #[test]
     #[ignore = "reads real local Anki & Fushi databases on developer machine"]
     fn live_local_databases_report_smoke() {
-        let mut daily = BTreeMap::new();
-        let mut book_totals = HashMap::new();
-        let mut mining_sources = HashMap::new();
-        let mut total_mined = 0;
-        let mut studied_mined = 0;
+        let t0 = std::time::Instant::now();
+        let fushi_path = detect_fushi_db().expect("local fushi.db");
+        let anki_path = detect_anki_db().expect("local collection.anki2");
+        let fushi_snap = load_fushi_snapshot_cached(&fushi_path).expect("fushi snapshot");
+        let anki_snap = load_anki_snapshot_cached(&anki_path).expect("anki snapshot");
+        let cold_ms = t0.elapsed().as_millis();
 
-        let fushi_ok = detect_fushi_db()
-            .and_then(|p| TempDbCopy::copy_from(&p))
-            .and_then(|t| t.open_ro())
-            .map(|c| collect_fushi_stats(&c, "all", 5, &mut daily, &mut book_totals))
-            .unwrap_or(false);
-        let anki_ok = detect_anki_db()
-            .and_then(|p| TempDbCopy::copy_from(&p))
-            .and_then(|t| t.open_ro())
-            .map(|c| {
-                collect_anki_stats(
-                    &c,
-                    "all",
-                    5,
-                    &mut daily,
-                    &mut mining_sources,
-                    &mut total_mined,
-                    &mut studied_mined,
-                )
-            })
-            .unwrap_or(false);
-        assert!(fushi_ok, "expected local Fushi DB to parse cleanly");
-        assert!(anki_ok, "expected local Anki DB to parse cleanly");
-        let report = assemble_report(
-            "all",
-            5,
-            ReportSources {
-                belldandy_books: 0,
-                anki_db_path: None,
-                fushi_db_path: None,
-                anki_connected: anki_ok,
-                fushi_connected: fushi_ok,
-            },
-            &daily,
-            &book_totals,
-            &mining_sources,
-            total_mined,
-            studied_mined,
-        );
+        let t1 = std::time::Instant::now();
+        let _fushi_hot = load_fushi_snapshot_cached(&fushi_path).expect("cached fushi");
+        let _anki_hot = load_anki_snapshot_cached(&anki_path).expect("cached anki");
+        let hot_us = t1.elapsed().as_micros();
+
         eprintln!(
-            "LIVE SMOKE: {}..{} ({}d) total={}h (anki={}h read={}h video={}h game={}h) chars={} speed={} mined={}/{} sources={} books={}",
-            report.summary.start_date,
-            report.summary.end_date,
-            report.summary.total_days,
-            report.summary.total_hours,
-            report.summary.anki_hours,
-            report.summary.reading_hours,
-            report.summary.video_hours,
-            report.summary.game_hours,
-            report.summary.total_chars,
-            report.summary.avg_speed_cph,
-            report.summary.studied_mined,
-            report.summary.total_mined,
-            report.mining_sources.len(),
-            report.top_books.len(),
+            "LIVE CACHE SMOKE: cold={}ms hot={}us | fushi_events={} deduped={} books={} videos={} games={} en={} | anki_revs={} mined={}",
+            cold_ms,
+            hot_us,
+            fushi_snap.events.len(),
+            fushi_snap.deduped_rows,
+            fushi_snap.book_count,
+            fushi_snap.video_count,
+            fushi_snap.game_count,
+            fushi_snap.english_events,
+            anki_snap.revs.len(),
+            anki_snap.mined.len(),
         );
-        assert!(report.summary.total_hours > 200.0);
-        assert!(report.summary.total_mined > 1000);
+        assert!(fushi_snap.deduped_rows >= 100);
+        assert!(fushi_snap.game_count >= 1);
+        assert!(anki_snap.mined.len() > 1000);
+        assert!(hot_us < 10_000, "hot cache lookup should take <10ms");
     }
 }

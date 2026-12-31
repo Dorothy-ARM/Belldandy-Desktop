@@ -2,7 +2,7 @@
   import { t, uiLabel } from "./i18n.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
-  import { ask } from "@tauri-apps/plugin-dialog";
+  import { ask, open } from "@tauri-apps/plugin-dialog";
   import SettingRow from "./SettingRow.svelte";
   import SettingToggle from "./SettingToggle.svelte";
   import SettingsSection from "./SettingsSection.svelte";
@@ -14,9 +14,23 @@
   import { configureSync } from "./syncConfig.svelte";
   import type { BookStatistics } from "./types";
 
+  type ExternalSourcesInfo = {
+    fushiDbPath: string | null;
+    fushiConnected: boolean;
+    fushiBooks: number;
+    fushiVideos: number;
+    fushiGames: number;
+    fushiEnglishEvents: number;
+    ankiDbPath: string | null;
+    ankiConnected: boolean;
+    ankiReviews: number;
+    ankiMined: number;
+  };
+
   const autostartModes: StatisticsAutostartMode[] = ["Off", "Page Turn", "On"];
 
   let archivedCount = $state(0);
+  let externalSources = $state<ExternalSourcesInfo | null>(null);
 
   $effect(() => {
     loadArchivedCount();
@@ -25,6 +39,41 @@
       unlisten.then((fn) => fn());
     };
   });
+
+  $effect(() => {
+    statsConfig.fushiDbPath;
+    statsConfig.ankiDbPath;
+    refreshExternalSources();
+  });
+
+  async function refreshExternalSources() {
+    externalSources = await invoke<ExternalSourcesInfo>("detect_external_sources", {
+      fushiDbPath: statsConfig.fushiDbPath || null,
+      ankiDbPath: statsConfig.ankiDbPath || null,
+    }).catch(() => null);
+  }
+
+  async function browseFushiDb() {
+    const picked = await open({
+      title: t("选择 Fushi 数据库 (fushi.db)", "Select Fushi Database (fushi.db)"),
+      filters: [{ name: "SQLite DB", extensions: ["db", "sqlite", "sqlite3"] }],
+    });
+    if (typeof picked === "string" && picked) {
+      statsConfig.fushiDbPath = picked;
+      saveStatsConfig();
+    }
+  }
+
+  async function browseAnkiDb() {
+    const picked = await open({
+      title: t("选择 Anki 数据库 (collection.anki2)", "Select Anki Database (collection.anki2)"),
+      filters: [{ name: "Anki Collection", extensions: ["anki2"] }],
+    });
+    if (typeof picked === "string" && picked) {
+      statsConfig.ankiDbPath = picked;
+      saveStatsConfig();
+    }
+  }
 
   async function loadArchivedCount() {
     const books = await invoke<BookStatistics[]>("load_all_statistics", {
@@ -138,6 +187,92 @@
     onchange={saveStatsConfig}
   />
 </section>
+
+<SettingsSection title={t("Fushi 与外部数据源接入", "Fushi & External Sources")} compact>
+  <SettingToggle
+    compact
+    label={t("日常统计整合 Fushi（动漫 / Galgame / 英语）", "Include Fushi in Daily Stats (Anime / Galgame / EN)")}
+    bind:checked={statsConfig.includeFushiInStats}
+    onchange={saveStatsConfig}
+  />
+  <div class="flex flex-col gap-1.5 rounded-lg bg-base-200/60 p-2.5 text-xs">
+    <div class="flex items-center justify-between gap-2">
+      <span class="font-medium">
+        Fushi DB
+        {#if externalSources?.fushiConnected}
+          <span class="badge badge-xs badge-success ml-1">{t("已连接", "Connected")}</span>
+        {:else}
+          <span class="badge badge-xs badge-ghost ml-1">{t("未检测", "Not found")}</span>
+        {/if}
+      </span>
+      <div class="flex items-center gap-1">
+        {#if statsConfig.fushiDbPath}
+          <button
+            class="btn btn-ghost btn-xs"
+            onclick={() => {
+              statsConfig.fushiDbPath = "";
+              saveStatsConfig();
+            }}
+          >
+            {t("自动", "Auto")}
+          </button>
+        {/if}
+        <button class="btn btn-outline btn-xs" onclick={browseFushiDb}>
+          {t("选择文件", "Browse")}
+        </button>
+      </div>
+    </div>
+    <p class="truncate text-[11px] text-base-content/60" title={externalSources?.fushiDbPath ?? ""}>
+      {externalSources?.fushiDbPath ?? t("未找到 fushi.db，可手动指定路径", "fushi.db not detected")}
+    </p>
+    {#if externalSources?.fushiConnected}
+      <p class="text-[11px] text-base-content/70 tabular-nums">
+        {t("已接入", "Loaded")}: {externalSources.fushiBooks} {t("本书", "books")} ·
+        {externalSources.fushiVideos} {t("集动漫", "videos")} ·
+        {externalSources.fushiGames} Galgame ·
+        {externalSources.fushiEnglishEvents} {t("条英语记录", "EN records")}
+      </p>
+    {/if}
+  </div>
+
+  <div class="flex flex-col gap-1.5 rounded-lg bg-base-200/60 p-2.5 text-xs">
+    <div class="flex items-center justify-between gap-2">
+      <span class="font-medium">
+        Anki DB
+        {#if externalSources?.ankiConnected}
+          <span class="badge badge-xs badge-info ml-1">{t("已连接", "Connected")}</span>
+        {:else}
+          <span class="badge badge-xs badge-ghost ml-1">{t("未检测", "Not found")}</span>
+        {/if}
+      </span>
+      <div class="flex items-center gap-1">
+        {#if statsConfig.ankiDbPath}
+          <button
+            class="btn btn-ghost btn-xs"
+            onclick={() => {
+              statsConfig.ankiDbPath = "";
+              saveStatsConfig();
+            }}
+          >
+            {t("自动", "Auto")}
+          </button>
+        {/if}
+        <button class="btn btn-outline btn-xs" onclick={browseAnkiDb}>
+          {t("选择文件", "Browse")}
+        </button>
+      </div>
+    </div>
+    <p class="truncate text-[11px] text-base-content/60" title={externalSources?.ankiDbPath ?? ""}>
+      {externalSources?.ankiDbPath ?? t("未找到 collection.anki2，可手动指定路径", "collection.anki2 not detected")}
+    </p>
+    {#if externalSources?.ankiConnected}
+      <p class="text-[11px] text-base-content/70 tabular-nums">
+        {externalSources.ankiReviews.toLocaleString()} {t("条复习", "reviews")} ·
+        {externalSources.ankiMined.toLocaleString()} {t("张挖矿卡", "mined cards")}
+      </p>
+    {/if}
+  </div>
+</SettingsSection>
 
 {#if archivedCount > 0}
   <SettingsSection title={t("归档", "Archive")} compact>
