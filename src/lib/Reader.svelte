@@ -59,7 +59,7 @@
   import { sasayakiConfig } from "./sasayakiConfig.svelte";
   import { SasayakiPlayer } from "./sasayakiPlayer.svelte";
   import MatchDialog from "./MatchDialog.svelte";
-  import { dictConfig, frequencySortDictionary } from "./dictConfig.svelte";
+  import { dictConfig, frequencySortDictionary, frequencySortOrder } from "./dictConfig.svelte";
   import { type ProfileId, activeProfile } from "./profile.svelte";
   import { hotkeyConfig, keyboardHotkey, readerHotkeys } from "./hotkeyConfig.svelte";
   import { statsConfig } from "./statsConfig.svelte";
@@ -711,7 +711,7 @@
       text,
       maxResults: dictConfig.maxResults,
       scanLength: contentLanguage === "en" ? Math.max(dictConfig.scanLength, 48) : dictConfig.scanLength,
-      frequencySortOrder: dictConfig.frequencySortOrder,
+      frequencySortOrder: frequencySortOrder(contentLanguage),
       frequencySortDictionary: frequencySortDictionary(contentLanguage),
     });
   }
@@ -1018,7 +1018,7 @@
       if (
         playback.lastPosition !== value.lastPosition ||
         playback.delay !== value.delay ||
-        Math.fround(playback.rate) !== value.rate
+        Math.abs(playback.rate - value.rate) > 1e-5
       ) {
         await sasayaki.reloadPlayback();
       }

@@ -120,7 +120,12 @@ window.hoshiHighlights = {
     
     wrapHighlight(highlight) {
         const { id, color, offset, text } = highlight;
-        const length = window.hoshiReader.countRawChars(text);
+        const length = typeof text === 'string'
+            ? window.hoshiReader.countRawChars(text)
+            : (highlight.length ?? 0);
+        if (!length) {
+            return;
+        }
         const segments = this.collectSegments(offset, length);
         if (!segments.length) {
             return;
@@ -150,14 +155,19 @@ window.hoshiHighlights = {
         }
         // Single-pass O(N + M) restoration across the whole document instead of O(N * M) rescans
         const items = highlights
-            .map((h) => ({
-                id: h.id,
-                color: h.color,
-                offset: h.offset,
-                length: window.hoshiReader.countRawChars(h.text),
-                end: h.offset + window.hoshiReader.countRawChars(h.text),
-                segments: [],
-            }))
+            .map((h) => {
+                const text = h.text ?? '';
+                const length = window.hoshiReader.countRawChars(text);
+                return {
+                    id: h.id,
+                    color: h.color,
+                    offset: h.offset,
+                    text,
+                    length,
+                    end: h.offset + length,
+                    segments: [],
+                };
+            })
             .filter((item) => item.length > 0)
             .sort((a, b) => a.offset - b.offset || a.end - b.end);
 

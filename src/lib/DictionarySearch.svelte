@@ -11,7 +11,7 @@
     recordLookupHistory,
     removeLookupHistory,
   } from "./lookupHistory.svelte";
-  import { dictConfig, frequencySortDictionary, saveDictConfig } from "./dictConfig.svelte";
+  import { dictConfig, frequencySortDictionary, frequencySortOrder, saveDictConfig } from "./dictConfig.svelte";
   import { t } from "./i18n.svelte";
   import { type ProfileId, activeProfile, switchProfile } from "./profile.svelte";
   import { hotkeyConfig, keyboardHotkey, readerHotkeys } from "./hotkeyConfig.svelte";
@@ -79,7 +79,7 @@
       text,
       maxResults: dictConfig.maxResults,
       scanLength: activeProfile.id === "en" ? Math.max(dictConfig.scanLength, 48) : dictConfig.scanLength,
-      frequencySortOrder: dictConfig.frequencySortOrder,
+      frequencySortOrder: frequencySortOrder(activeProfile.id),
       frequencySortDictionary: frequencySortDictionary(activeProfile.id),
     });
   }

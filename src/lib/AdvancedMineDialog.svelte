@@ -59,6 +59,7 @@
   let initialSelectionText = "";
   let initialMiscInfo = "";
   let sentenceText = $state("");
+  let manualBaseSentence = $state<string | null>(null);
   let sentenceManuallyEdited = $state(false);
   let shortSentence = $state("");
   let selectionText = $state("");
@@ -67,6 +68,7 @@
   let tags = $state("");
   let selectedAudioUrl = $state("");
   let cardType = $state<"wordSentence" | "sentence" | "audio" | "default">("wordSentence");
+  let cardTypeEdited = $state(false);
   let submitting = $state(false);
   let errorMsg = $state("");
   let previewAudio: HTMLAudioElement | null = null;
@@ -205,6 +207,7 @@
     initialExpression = expression;
     initialReading = reading;
     sentenceText = request.sentence || "";
+    manualBaseSentence = null;
     sentenceManuallyEdited = false;
     shortSentence = "";
     selectionText = request.content.popupSelectionText || "";
@@ -214,6 +217,7 @@
     initialMiscInfo = miscInfo;
     selectedAudioUrl = request.content.audio || request.audioOptions[0]?.url || "";
     cardType = "default";
+    cardTypeEdited = false;
     errorMsg = "";
     submitting = false;
 
@@ -241,21 +245,71 @@
     dialog?.showModal();
   }
 
+  function currentContextSlices(pCount = prevCount, nCount = nextCount) {
+    if (!req) return { prevSlice: [] as string[], nextSlice: [] as string[] };
+    const prevSlice = pCount > 0 ? req.prevSentences.slice(req.prevSentences.length - pCount) : [];
+    const nextSlice = nCount > 0 ? req.nextSentences.slice(0, nCount) : [];
+    return { prevSlice, nextSlice };
+  }
+
+  function handleSentenceInput(value: string) {
+    sentenceManuallyEdited = true;
+    sentenceText = value;
+    if (!req) {
+      manualBaseSentence = value;
+      return;
+    }
+    const sep = req.profile === "en" ? " " : "";
+    const { prevSlice, nextSlice } = currentContextSlices();
+    const left = prevSlice.filter((s) => s.trim()).join(sep);
+    const right = nextSlice.filter((s) => s.trim()).join(sep);
+    const prefix = left ? `${left}${sep}` : "";
+    const suffix = right ? `${sep}${right}` : "";
+    if (
+      (!prefix || value.startsWith(prefix)) &&
+      (!suffix || value.endsWith(suffix)) &&
+      value.length >= prefix.length + suffix.length
+    ) {
+      manualBaseSentence = value.slice(prefix.length, value.length - suffix.length);
+    } else if (!left && !right) {
+      manualBaseSentence = value;
+    } else {
+      manualBaseSentence = null;
+    }
+  }
+
   function adjustPrev(delta: number) {
     if (!req) return;
     const next = Math.max(0, Math.min(req.prevSentences.length, prevCount + delta));
     if (next === prevCount) return;
     const sep = req.profile === "en" ? " " : "";
-    if (sentenceManuallyEdited && delta > 0) {
-      const added = req.prevSentences[req.prevSentences.length - next]?.trim();
-      if (added) {
-        sentenceText = sentenceText ? `${added}${sep}${sentenceText}` : added;
+    if (sentenceManuallyEdited) {
+      if (manualBaseSentence !== null) {
+        const { prevSlice, nextSlice } = currentContextSlices(next, nextCount);
+        prevCount = next;
+        sentenceText = joinContext(req.profile, prevSlice, manualBaseSentence, nextSlice).text;
+        return;
+      }
+      if (delta > 0) {
+        const added = req.prevSentences[req.prevSentences.length - next]?.trim();
+        if (added) {
+          sentenceText = sentenceText ? `${added}${sep}${sentenceText}` : added;
+        }
+        prevCount = next;
+        return;
+      }
+      const removed = req.prevSentences[req.prevSentences.length - prevCount]?.trim();
+      if (removed) {
+        if (sentenceText.startsWith(`${removed}${sep}`)) {
+          sentenceText = sentenceText.slice(removed.length + sep.length);
+        } else if (sentenceText.startsWith(removed)) {
+          sentenceText = sentenceText.slice(removed.length);
+        }
       }
       prevCount = next;
       return;
     }
     prevCount = next;
-    sentenceManuallyEdited = false;
     sentenceText = computedContext.text;
   }
 
@@ -264,21 +318,39 @@
     const next = Math.max(0, Math.min(req.nextSentences.length, nextCount + delta));
     if (next === nextCount) return;
     const sep = req.profile === "en" ? " " : "";
-    if (sentenceManuallyEdited && delta > 0) {
-      const added = req.nextSentences[next - 1]?.trim();
-      if (added) {
-        sentenceText = sentenceText ? `${sentenceText}${sep}${added}` : added;
+    if (sentenceManuallyEdited) {
+      if (manualBaseSentence !== null) {
+        const { prevSlice, nextSlice } = currentContextSlices(prevCount, next);
+        nextCount = next;
+        sentenceText = joinContext(req.profile, prevSlice, manualBaseSentence, nextSlice).text;
+        return;
+      }
+      if (delta > 0) {
+        const added = req.nextSentences[next - 1]?.trim();
+        if (added) {
+          sentenceText = sentenceText ? `${sentenceText}${sep}${added}` : added;
+        }
+        nextCount = next;
+        return;
+      }
+      const removed = req.nextSentences[nextCount - 1]?.trim();
+      if (removed) {
+        if (sentenceText.endsWith(`${sep}${removed}`)) {
+          sentenceText = sentenceText.slice(0, sentenceText.length - removed.length - sep.length);
+        } else if (sentenceText.endsWith(removed)) {
+          sentenceText = sentenceText.slice(0, sentenceText.length - removed.length);
+        }
       }
       nextCount = next;
       return;
     }
     nextCount = next;
-    sentenceManuallyEdited = false;
     sentenceText = computedContext.text;
   }
 
   function resetSentenceToAuto() {
     sentenceManuallyEdited = false;
+    manualBaseSentence = null;
     sentenceText = computedContext.text;
   }
 
@@ -349,14 +421,16 @@
       if (currentReq.profile === "en" && formatHasField("ShortSentence") && shortSentence.trim()) {
         fieldOverrides.ShortSentence = escapeHtml(shortSentence.trim());
       }
-      if (formatHasField("IsWordAndSentenceCard")) {
-        fieldOverrides.IsWordAndSentenceCard = cardType === "wordSentence" ? "X" : "";
-      }
-      if (formatHasField("IsSentenceCard")) {
-        fieldOverrides.IsSentenceCard = cardType === "sentence" ? "X" : "";
-      }
-      if (formatHasField("IsAudioCard")) {
-        fieldOverrides.IsAudioCard = cardType === "audio" ? "X" : "";
+      if (cardTypeEdited) {
+        if (formatHasField("IsWordAndSentenceCard")) {
+          fieldOverrides.IsWordAndSentenceCard = cardType === "wordSentence" ? "X" : "";
+        }
+        if (formatHasField("IsSentenceCard")) {
+          fieldOverrides.IsSentenceCard = cardType === "sentence" ? "X" : "";
+        }
+        if (formatHasField("IsAudioCard")) {
+          fieldOverrides.IsAudioCard = cardType === "audio" ? "X" : "";
+        }
       }
 
       const content: MineContent = {
@@ -466,6 +540,7 @@
                     slotIndex = idx;
                     tags = fmt.tags;
                     cardType = inferCardType(fmt);
+                    cardTypeEdited = false;
                   }}
                 >
                   {fmt.name}
@@ -564,10 +639,7 @@
             rows="3"
             placeholder={t("输入或编辑例句…", "Edit sentence…")}
             value={activeSentence}
-            oninput={(e) => {
-              sentenceManuallyEdited = true;
-              sentenceText = e.currentTarget.value;
-            }}
+            oninput={(e) => handleSentenceInput(e.currentTarget.value)}
           ></textarea>
 
           {#if req.sasayakiCue && hasSasayakiSentenceMapping}
@@ -671,7 +743,10 @@
                 ] as const as [mode, label] (mode)}
                   <button
                     class="btn join-item btn-xs {cardType === mode ? 'btn-active' : 'btn-ghost'}"
-                    onclick={() => (cardType = mode)}
+                    onclick={() => {
+                      cardType = mode;
+                      cardTypeEdited = true;
+                    }}
                   >
                     {label}
                   </button>

@@ -27,6 +27,8 @@ export type DictConfig = {
   scanLength: number;
   frequencySortOrder: FrequencySortOrder;
   frequencySortDictionary: string;
+  enFrequencySortOrder: FrequencySortOrder;
+  enFrequencySortDictionary: string;
   hachidoriFrequencySortDictionary: string;
   collapseMode: CollapseMode;
   expandFirstDictionary: boolean;
@@ -55,6 +57,8 @@ const defaults: DictConfig = {
   scanLength: 16,
   frequencySortOrder: "Auto",
   frequencySortDictionary: "",
+  enFrequencySortOrder: "Auto",
+  enFrequencySortDictionary: "",
   hachidoriFrequencySortDictionary: "",
   collapseMode: "Expand All",
   expandFirstDictionary: false,
@@ -77,8 +81,13 @@ const store = persisted<DictConfig>("dict.config", defaults);
 export const dictConfig = store.config;
 export const saveDictConfig = store.save;
 
+export function frequencySortOrder(profile: "ja" | "en" = "ja"): FrequencySortOrder {
+  return profile === "en" ? dictConfig.enFrequencySortOrder : dictConfig.frequencySortOrder;
+}
+
 export function frequencySortDictionary(profile: "ja" | "en" = "ja") {
-  return profile === "ja" && dictConfig.useHachidori
+  if (profile === "en") return dictConfig.enFrequencySortDictionary;
+  return dictConfig.useHachidori
     ? dictConfig.hachidoriFrequencySortDictionary
     : dictConfig.frequencySortDictionary;
 }
@@ -147,12 +156,18 @@ export async function updateDictionaries(lowRam = false): Promise<DictionaryUpda
       dictConfig.lastDictionaryUpdate = Date.now();
       saveDictConfig();
     }
+    let renamedSort = false;
     for (const [oldTitle, newTitle] of summary.renamed) {
       if (dictConfig.frequencySortDictionary === oldTitle) {
         dictConfig.frequencySortDictionary = newTitle;
-        saveDictConfig();
+        renamedSort = true;
+      }
+      if (dictConfig.enFrequencySortDictionary === oldTitle) {
+        dictConfig.enFrequencySortDictionary = newTitle;
+        renamedSort = true;
       }
     }
+    if (renamedSort) saveDictConfig();
     if (summary.renamed.length) await loadCollapsedDictionaries();
     return summary;
   } finally {
@@ -162,8 +177,14 @@ export async function updateDictionaries(lowRam = false): Promise<DictionaryUpda
   }
 }
 
-export async function autoUpdateDictionaries() {
-  if (!dictConfig.autoUpdateDictionaries || dictConfig.useHachidori || dictionaryUpdate.running) return;
+export async function autoUpdateDictionaries(profile: "ja" | "en" = "ja") {
+  if (
+    !dictConfig.autoUpdateDictionaries ||
+    (profile === "ja" && dictConfig.useHachidori) ||
+    dictionaryUpdate.running
+  ) {
+    return;
+  }
   const last = dictConfig.lastDictionaryUpdate;
   const elapsed = last === null ? Infinity : (Date.now() - last) / 1000;
   if (elapsed < updateIntervalSeconds[dictConfig.dictionaryUpdateInterval]) return;

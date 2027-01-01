@@ -16,6 +16,8 @@ struct Header {
     audio_size: Option<u64>,
     #[serde(default)]
     audio_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    audio_path: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -82,6 +84,7 @@ pub struct Transcript {
     pub duration: f64,
     audio_size: Option<u64>,
     pub audio_name: Option<String>,
+    pub audio_path: Option<String>,
     pub through: f64,
     parts: Vec<Part>,
     pub sounds: Option<Vec<Range<f64>>>,
@@ -101,6 +104,7 @@ impl Transcript {
             duration: header.duration,
             audio_size: header.audio_size,
             audio_name: header.audio_name.clone(),
+            audio_path: header.audio_path.clone(),
             persisted: true,
             legacy_header: header.audio_size.is_none() || header.audio_name.is_none(),
             ..Self::default()
@@ -125,9 +129,27 @@ impl Transcript {
         Some(transcript)
     }
 
+    pub fn open_fresh(duration: f64, audio: &Path) -> Result<Self, String> {
+        let size = fs::metadata(audio).map_err(|e| e.to_string())?.len();
+        let name = audio
+            .file_name()
+            .ok_or("Could not read audio")?
+            .to_string_lossy()
+            .into_owned();
+        let audio_path_str = audio.to_string_lossy().into_owned();
+        Ok(Self {
+            duration,
+            audio_size: Some(size),
+            audio_name: Some(name),
+            audio_path: Some(audio_path_str),
+            ..Self::default()
+        })
+    }
+
     pub fn open(path: &Path, duration: f64, audio: &Path) -> Result<Self, String> {
         let size = fs::metadata(audio).map_err(|e| e.to_string())?.len();
         let name = audio.file_name().ok_or("Could not read audio")?.to_string_lossy().into_owned();
+        let audio_path_str = audio.to_string_lossy().into_owned();
         if let Some(mut saved) = Self::load(path)
             && saved.duration == duration
             && saved.matches_audio(&name, size)
@@ -135,14 +157,20 @@ impl Transcript {
             // Upgrade legacy headers only when more progress is actually saved.
             saved.audio_size = Some(size);
             saved.audio_name = Some(name);
+            saved.audio_path = Some(audio_path_str);
             return Ok(saved);
         }
-        Ok(Self {
-            duration,
-            audio_size: Some(size),
-            audio_name: Some(name),
-            ..Self::default()
-        })
+        Self::open_fresh(duration, audio)
+    }
+
+    pub fn matches_audio_file(&self, audio: &Path) -> bool {
+        let Ok(meta) = fs::metadata(audio) else {
+            return false;
+        };
+        let Some(name) = audio.file_name().map(|n| n.to_string_lossy()) else {
+            return false;
+        };
+        self.matches_audio(&name, meta.len())
     }
 
     pub fn matches_audio(&self, name: &str, size: u64) -> bool {
@@ -159,6 +187,7 @@ impl Transcript {
             duration: self.duration,
             audio_size: self.audio_size,
             audio_name: self.audio_name.clone(),
+            audio_path: self.audio_path.clone(),
         })?;
         if self.legacy_header {
             let old = fs::read(path).map_err(|e| e.to_string())?;

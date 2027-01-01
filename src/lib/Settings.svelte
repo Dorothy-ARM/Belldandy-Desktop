@@ -52,12 +52,14 @@
     dictionaryUpdate,
     dictionaryUpdateIntervals,
     frequencySortDictionary,
+    frequencySortOrder,
     loadCollapsedDictionaries,
     saveCollapsedDictionaries,
     saveDictConfig,
     setHachidori,
     updateDictionaries,
     type CollapseMode,
+    type FrequencySortOrder,
   } from "./dictConfig.svelte";
   import { dropdownFlip } from "./dropdownFlip";
   import {
@@ -403,7 +405,7 @@
     shownDictionaries.frequency.filter((dict) => dict.isEnabled).map((dict) => dict.title),
   );
   const usesFrequencyDictionary = $derived(
-    dictConfig.frequencySortOrder === "Ascending" || dictConfig.frequencySortOrder === "Descending",
+    frequencySortOrder(activeProfile.id) === "Ascending" || frequencySortOrder(activeProfile.id) === "Descending",
   );
 
   $effect(() => {
@@ -479,8 +481,14 @@
     await refreshHachidori();
   }
 
+  function setFrequencySortOrder(order: FrequencySortOrder) {
+    if (activeProfile.id === "en") dictConfig.enFrequencySortOrder = order;
+    else dictConfig.frequencySortOrder = order;
+  }
+
   function setFrequencySortDictionary(title: string) {
-    if (effectiveHachidori) dictConfig.hachidoriFrequencySortDictionary = title;
+    if (activeProfile.id === "en") dictConfig.enFrequencySortDictionary = title;
+    else if (effectiveHachidori) dictConfig.hachidoriFrequencySortDictionary = title;
     else dictConfig.frequencySortDictionary = title;
   }
 
@@ -1326,7 +1334,7 @@
           <SettingRow label={t("词频排序", "Frequency Sorting")}>
             <select
               class="select select-sm w-36"
-              bind:value={dictConfig.frequencySortOrder}
+              bind:value={() => frequencySortOrder(activeProfile.id), setFrequencySortOrder}
               onchange={changeFrequencySortOrder}
             >
               {#each ["Auto", "Ascending", "Descending", "Disabled"] as order (order)}

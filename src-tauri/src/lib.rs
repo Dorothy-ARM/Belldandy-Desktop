@@ -166,6 +166,7 @@ pub fn run() {
             sasayaki::sasayaki_audio_chapters,
             transcriber::sasayaki_transcriber_status,
             transcriber::sasayaki_load_transcript,
+            transcriber::sasayaki_transcript_matches_audio,
             transcriber::sasayaki_clear_transcript,
             transcriber::sasayaki_pause_transcription,
             transcriber::sasayaki_transcribe,

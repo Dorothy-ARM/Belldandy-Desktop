@@ -48,11 +48,13 @@ jobs:
           APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          BELLDANDY_GOOGLE_CLIENT_ID: ${{ secrets.BELLDANDY_GOOGLE_CLIENT_ID }}
+          BELLDANDY_GOOGLE_CLIENT_SECRET: ${{ secrets.BELLDANDY_GOOGLE_CLIENT_SECRET }}
           HOSHI_GOOGLE_CLIENT_ID: ${{ secrets.HOSHI_GOOGLE_CLIENT_ID }}
           HOSHI_GOOGLE_CLIENT_SECRET: ${{ secrets.HOSHI_GOOGLE_CLIENT_SECRET }}
         with:
           tagName: ${{ github.ref_name }}
-          releaseName: 'Hoshi Reader ${{ github.ref_name }}'
+          releaseName: 'Belldandy Desktop ${{ github.ref_name }}'
           releaseBody: 'See the assets to download this version and install.'
           releaseDraft: true
           prerelease: false

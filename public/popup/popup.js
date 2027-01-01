@@ -554,17 +554,19 @@ function constructGlossariesForMining(entryIndex) {
         singlePrevTags = currentTags;
 
         if (!window.excludedDictionaries.includes(dictName)) {
-            allIndex++;
-            const allFiltered = parsedTags.filter(tag => !isPartOfSpeech(tag) || !(allPrevTags !== null && allPrevTags === currentTags));
-            const allTags = allFiltered.length > 0 ? allFiltered.join(', ') : '';
-            let allLabel = '';
-            if (dictName !== allLastDict) {
+            const newDict = dictName !== allLastDict;
+            if (newDict) {
                 allIndex = 1;
                 allLastDict = dictName;
-                allLabel = allTags ? `(${allIndex}, ${allTags}, ${dictName})` : `(${allIndex}, ${dictName})`;
+                allPrevTags = null;
             } else {
-                allLabel = allTags ? `(${allIndex}, ${allTags})` : `(${allIndex})`;
+                allIndex++;
             }
+            const allFiltered = parsedTags.filter(tag => !isPartOfSpeech(tag) || !(allPrevTags !== null && allPrevTags === currentTags));
+            const allTags = allFiltered.length > 0 ? allFiltered.join(', ') : '';
+            const allLabel = newDict
+                ? (allTags ? `(${allIndex}, ${allTags}, ${dictName})` : `(${allIndex}, ${dictName})`)
+                : (allTags ? `(${allIndex}, ${allTags})` : `(${allIndex})`);
             glossaryItems += `<li data-dictionary="${escapedAttr}"><i>${escapeHtmlAttr(allLabel)}</i> <span>${content}</span></li>`;
             allPrevTags = currentTags;
             if (!usedStyles.has(dictName)) {

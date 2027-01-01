@@ -12,7 +12,12 @@
     | { state: "transcribing"; through: number; duration: number; remaining: number | null }
     | { state: "rechecking"; done: number; total: number; remaining: number | null }
     | { state: "aligning" };
-  type Transcript = { through: number; duration: number };
+  type Transcript = {
+    through: number;
+    duration: number;
+    audioName?: string | null;
+    audioPath?: string | null;
+  };
 
   let { onMatched }: { onMatched: () => void } = $props();
 
@@ -28,15 +33,42 @@
   let matchData = $state<SasayakiMatchData | null>(null);
   let transcript = $state<Transcript | null>(null);
   let matchError = $state("");
+  let audioMatchesTranscript = $state(false);
+  let audioMatchSeq = 0;
 
   const canTranscribe = $derived(transcriberStatus === "available");
   const file = $derived(useAudio ? audioFile : subtitleFile);
-  const resumable = $derived(
-    useAudio &&
-      transcript !== null &&
+  const hasPartialTranscript = $derived(
+    transcript !== null &&
       transcript.through > 0 &&
       !(transcript.duration > 0 && transcript.through + 1.5 >= transcript.duration),
   );
+  const resumable = $derived(useAudio && hasPartialTranscript && audioMatchesTranscript);
+  const transcriptMismatch = $derived(
+    useAudio &&
+      transcript !== null &&
+      transcript.through > 0 &&
+      !!audioFile &&
+      !audioMatchesTranscript,
+  );
+
+  $effect(() => {
+    const id = bookId;
+    const path = audioFile;
+    const hasTranscript = transcript !== null && transcript.through > 0;
+    const seq = ++audioMatchSeq;
+    if (!id || !path || !hasTranscript) {
+      audioMatchesTranscript = false;
+      return;
+    }
+    invoke<boolean>("sasayaki_transcript_matches_audio", { id, path })
+      .then((matched) => {
+        if (seq === audioMatchSeq) audioMatchesTranscript = matched;
+      })
+      .catch(() => {
+        if (seq === audioMatchSeq) audioMatchesTranscript = false;
+      });
+  });
 
   export async function show(id: string) {
     bookId = id;
@@ -46,11 +78,11 @@
       matchError = "";
     }
     transcriberStatus = await invoke<string>("sasayaki_transcriber_status");
-    if (canTranscribe) {
-      const playback = await invoke<SasayakiPlayback | null>("sasayaki_load_playback", { id });
-      audioFile = playback?.audioPath ?? null;
-    }
     await reload();
+    if (canTranscribe && !isMatching) {
+      const playback = await invoke<SasayakiPlayback | null>("sasayaki_load_playback", { id });
+      audioFile = transcript?.audioPath ?? playback?.audioPath ?? null;
+    }
     dialog?.showModal();
   }
 
@@ -71,6 +103,24 @@
   }
 
   async function start() {
+    let forceRestart = false;
+    if (transcriptMismatch) {
+      const savedName = transcript?.audioName ?? t("另一份音频", "another audio file");
+      const confirmed = await ask(
+        t(
+          `当前已保存的转写进度属于「${savedName}」（或文件大小已变化）。继续使用新选择的音频将会从头重新转写并覆盖旧进度，是否继续？`,
+          `Saved transcription progress belongs to "${savedName}" (or the file changed). Starting with the selected audio will restart from 0:00 and replace the saved progress. Continue?`,
+        ),
+        {
+          title: t("音频文件不一致", "Different audio selected"),
+          kind: "warning",
+          okLabel: t("重新转写", "Restart"),
+          cancelLabel: t("取消", "Cancel"),
+        },
+      );
+      if (!confirmed) return;
+      forceRestart = true;
+    }
     isMatching = true;
     matchError = "";
     const onProgress = new Channel<Progress>((message) => (progress = message));
@@ -80,6 +130,7 @@
           id: bookId,
           path: file,
           performance: sasayakiConfig.sasayakiTranscriptionPerformance,
+          forceRestart,
           onProgress,
         });
       else await invoke("sasayaki_match", { id: bookId, path: file });
@@ -192,6 +243,15 @@
         <span class="min-w-0 truncate text-sm">{file ? fileName(file) : t("未选择文件", "No file selected")}</span>
         <button class="btn btn-outline btn-sm" onclick={pickFile} disabled={isMatching}>{t("打开", "Open")}</button>
       </div>
+
+      {#if transcriptMismatch}
+        <span class="text-xs text-warning">
+          {t(
+            `已保存的转写进度来自「${transcript?.audioName ?? "其他音频"}」；当前所选文件不同，开始匹配将从头转写。`,
+            `Saved transcription progress is from "${transcript?.audioName ?? "another file"}"; starting with this file will transcribe from scratch.`,
+          )}
+        </span>
+      {/if}
 
       {#if isMatching}
         <div class="flex items-center gap-3">

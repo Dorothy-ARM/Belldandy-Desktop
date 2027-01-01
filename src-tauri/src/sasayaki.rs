@@ -486,7 +486,7 @@ pub fn sasayaki_audio_chapters(app: AppHandle, id: String) -> Vec<AudioChapter> 
 
 fn find_atom(file: &mut File, start: u64, end: u64, kind: &[u8; 4]) -> Option<(u64, u64)> {
     let mut position = start;
-    while position + 8 <= end {
+    while position.checked_add(8)? <= end {
         let mut header = [0u8; 8];
         file.seek(SeekFrom::Start(position)).ok()?;
         file.read_exact(&mut header).ok()?;
@@ -494,6 +494,9 @@ fn find_atom(file: &mut File, start: u64, end: u64, kind: &[u8; 4]) -> Option<(u
         let size = match u32::from_be_bytes(header[..4].try_into().unwrap()) {
             0 => end - position,
             1 => {
+                if body.checked_add(8)? > end {
+                    return None;
+                }
                 let mut large = [0u8; 8];
                 file.read_exact(&mut large).ok()?;
                 body += 8;
@@ -501,10 +504,15 @@ fn find_atom(file: &mut File, start: u64, end: u64, kind: &[u8; 4]) -> Option<(u
             }
             size => u64::from(size),
         };
-        if &header[4..] == kind {
-            return Some((body, position + size));
+        let header_len = body - position;
+        if size < header_len {
+            return None;
         }
-        position += size;
+        let atom_end = position.checked_add(size)?.min(end);
+        if &header[4..] == kind {
+            return Some((body, atom_end));
+        }
+        position = atom_end;
     }
     None
 }
@@ -517,12 +525,12 @@ fn audio_chapters(path: &Path) -> Option<Vec<AudioChapter>> {
     let (start, end) = find_atom(&mut file, start, end, b"chpl")?;
     let data = read_range(&mut file, start, end)?;
 
-    let mut position = if data[0] == 0 { 4 } else { 8 };
-    let count = data[position];
+    let mut position = if *data.first()? == 0 { 4 } else { 8 };
+    let count = *data.get(position)?;
     position += 1;
     (0..count)
         .map(|_| {
-            let start = u64::from_be_bytes(data.get(position..position + 8)?.try_into().unwrap());
+            let start = u64::from_be_bytes(data.get(position..position + 8)?.try_into().ok()?);
             let length = usize::from(*data.get(position + 8)?);
             let title = data.get(position + 9..position + 9 + length)?;
             position += 9 + length;

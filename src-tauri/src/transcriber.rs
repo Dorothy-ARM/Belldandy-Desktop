@@ -24,9 +24,12 @@ use crate::sync::storage::SASAYAKI_TRANSCRIPT as TRANSCRIPT_FILE;
 use transcript::{Part, Transcript};
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TranscriptProgress {
     through: f64,
     duration: f64,
+    audio_name: Option<String>,
+    audio_path: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -76,10 +79,26 @@ pub async fn sasayaki_transcriber_status(app: AppHandle) -> &'static str {
 #[tauri::command(async)]
 pub fn sasayaki_load_transcript(app: AppHandle, id: String) -> Option<TranscriptProgress> {
     let saved = Transcript::load(&library::book_dir(&app, &id)?.join(TRANSCRIPT_FILE))?;
+    let audio_path = saved
+        .audio_path
+        .filter(|path| std::path::Path::new(path).is_file());
     Some(TranscriptProgress {
         through: saved.through,
         duration: saved.duration,
+        audio_name: saved.audio_name,
+        audio_path,
     })
+}
+
+#[tauri::command(async)]
+pub fn sasayaki_transcript_matches_audio(app: AppHandle, id: String, path: String) -> bool {
+    let Some(root) = library::book_dir(&app, &id) else {
+        return false;
+    };
+    let Some(saved) = Transcript::load(&root.join(TRANSCRIPT_FILE)) else {
+        return false;
+    };
+    saved.matches_audio_file(path.as_ref())
 }
 
 #[tauri::command]
@@ -101,6 +120,7 @@ pub async fn sasayaki_transcribe(
     id: String,
     path: String,
     performance: i32,
+    force_restart: Option<bool>,
     on_progress: Channel<Progress>,
 ) -> Result<(), String> {
     let cancel = CancellationToken::new();
@@ -118,7 +138,11 @@ pub async fn sasayaki_transcribe(
     let duration = audio.duration;
 
     let transcript_path = root.join(TRANSCRIPT_FILE);
-    let mut transcript = Transcript::open(&transcript_path, duration, path.as_ref())?;
+    let mut transcript = if force_restart == Some(true) {
+        Transcript::open_fresh(duration, path.as_ref())?
+    } else {
+        Transcript::open(&transcript_path, duration, path.as_ref())?
+    };
 
     progress(Progress::Transcribing {
         through: transcript.through,

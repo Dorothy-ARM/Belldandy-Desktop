@@ -310,13 +310,13 @@
     return () => clearInterval(timer);
   });
 
-  initProfile();
+  const profileReady = initProfile();
   initDefaultJapaneseFont();
   loadSeries();
   Promise.all([refresh(), loadShelves()]).then(() => migrateShelfOrders(books));
   configureSync().then(() => invoke("gdrive_sync_start"));
   setHachidori();
-  autoUpdateDictionaries();
+  profileReady.then((profile) => autoUpdateDictionaries(profile));
 </script>
 
 {#snippet sourceRow(target: ShelfSource, label: string, count: number | null, onmenu?: (e: MouseEvent) => void)}
