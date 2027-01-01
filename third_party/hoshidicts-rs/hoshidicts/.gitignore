@@ -41,9 +41,9 @@
 *.dwo
 
 # directories
-build/
-.build/
-.cache/
+/build/
+/.build/
+/.cache/
 
 # macos ds_store
 .DS_Store
