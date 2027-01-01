@@ -8,7 +8,7 @@
 
 ## Download
 
-Choose the Windows x64 `-setup.exe` or the Apple Silicon `.dmg` for macOS 15+ from the [latest release](https://github.com/Dorothy-ARM/Belldandy-Desktop/releases/latest). The companion app is [Belldandy for Android](https://github.com/Dorothy-ARM/Belldandy).
+Download the Windows x64 `-setup.exe` installer from the [latest release](https://github.com/Dorothy-ARM/Belldandy-Desktop/releases/latest). The companion app is [Belldandy for Android](https://github.com/Dorothy-ARM/Belldandy).
 
 ## Features
 
