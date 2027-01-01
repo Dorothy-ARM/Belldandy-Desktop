@@ -44,12 +44,14 @@ struct VerdandiHandle {
 
 unsafe extern "C" {
     fn verdandi_isa_name() -> *const c_char;
+    #[cfg(test)]
     fn verdandi_verify_simd_parity() -> i32;
     fn verdandi_error() -> *const c_char;
     fn verdandi_create(pack_path: *const c_char) -> *mut VerdandiHandle;
     fn verdandi_destroy(handle: *mut VerdandiHandle);
     fn verdandi_vocab_size(handle: *const VerdandiHandle) -> i32;
     fn verdandi_token(handle: *const VerdandiHandle, token_id: i32) -> *const c_char;
+    #[cfg(all(test, windows))]
     fn verdandi_is_quantized(handle: *const VerdandiHandle) -> i32;
     fn verdandi_output_frames(num_fbank_frames: i32) -> i32;
     fn verdandi_encode_pcm(
@@ -170,6 +172,7 @@ impl VerdandiModel {
         self.vocab.len()
     }
 
+    #[cfg(all(test, windows))]
     pub fn is_quantized(&self) -> bool {
         unsafe { verdandi_is_quantized(self.handle) != 0 }
     }

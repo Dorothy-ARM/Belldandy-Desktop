@@ -5,7 +5,7 @@
   import { persisted } from "./persisted.svelte";
 
   const seen = persisted("changelog", { lastVersion: "" });
-  const releases = "https://api.github.com/repos/Manhhao/Hoshi-Reader-Desktop/releases";
+  const releases = "https://api.github.com/repos/Dorothy-ARM/Belldandy-Desktop/releases";
 
   let dialog = $state<HTMLDialogElement>();
   let version = $state("");

@@ -24,11 +24,14 @@
         {t("版本", "Version")} {version} · {t("基于 Hoshi Reader Desktop (GPLv3)", "Derived from Hoshi Reader Desktop (GPLv3)")}
       </p>
       <p class="mt-1 text-xs text-base-content/55">
-        {t("包名 moe.dorothy1210.belldandy · 已关闭上游自动更新，数据目录与凭据库完全独立隔离，与手机端 Belldandy 原配互通。", "Package moe.dorothy1210.belldandy · Upstream auto-updates disabled. Isolated local data and keyring for Belldandy mobile sync.")}
+        {t("包名", "Package")} misaka.dorothy1210.belldandy · {t("已关闭上游自动更新，支持与 Belldandy 安卓版同步。", "Upstream auto-updates disabled. Supports sync with Belldandy for Android.")}
       </p>
     </div>
+    <button class="flex items-center justify-between gap-4 text-left text-sm" onclick={() => openLink("https://github.com/Dorothy-ARM/Belldandy-Desktop")}>
+      <span>Belldandy Desktop GitHub</span><ExternalLink class="size-4 text-base-content/60" />
+    </button>
     <button class="flex items-center justify-between gap-4 text-left text-sm" onclick={() => openLink("https://github.com/Dorothy-ARM/Belldandy")}>
-      <span>Belldandy GitHub</span><ExternalLink class="size-4 text-base-content/60" />
+      <span>Belldandy Android GitHub</span><ExternalLink class="size-4 text-base-content/60" />
     </button>
     <button class="flex items-center justify-between gap-4 text-left text-sm text-base-content/70" onclick={() => openLink("https://github.com/Manhhao/Hoshi-Reader-Desktop")}>
       <span>{t("上游 Hoshi Reader Desktop", "Upstream Hoshi Reader Desktop")}</span><ExternalLink class="size-4 text-base-content/60" />

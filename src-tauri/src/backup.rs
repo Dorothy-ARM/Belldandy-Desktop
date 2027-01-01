@@ -1167,7 +1167,7 @@ mod tests {
     #[ignore = "reads real local Belldandy Books folder and tests Fushi export into temp zip"]
     fn live_desktop_books_fushi_export_smoke() {
         let appdata = PathBuf::from(std::env::var("APPDATA").expect("APPDATA"));
-        let books = appdata.join("moe.dorothy1210.belldandy").join("Books");
+        let books = crate::migration::live_data_dir(&appdata).join("Books");
         assert!(books.is_dir(), "missing local Belldandy Books dir");
         let tmp_out = std::env::temp_dir().join(format!(
             "Fushi_Belldandy_Smoke_{}.hoshi",

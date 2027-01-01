@@ -46,7 +46,7 @@ fn build_verdandi() {
     }
 
     if is_msvc {
-        base.opt_level(2).flag("/std:c++20").flag("/EHsc");
+        base.opt_level(2).flag("/std:c++20").flag("/EHsc").flag("/utf-8");
     } else {
         base.opt_level(3)
             .flag("-std=c++20")
@@ -64,7 +64,7 @@ fn build_verdandi() {
             .file(src.join("kernels/gemm_x86_avx2.cpp"))
             .warnings(false);
         if is_msvc {
-            avx2.opt_level(2).flag("/std:c++20").flag("/EHsc").flag("/arch:AVX2");
+            avx2.opt_level(2).flag("/std:c++20").flag("/EHsc").flag("/utf-8").flag("/arch:AVX2");
         } else {
             avx2.opt_level(3)
                 .flag("-std=c++20")

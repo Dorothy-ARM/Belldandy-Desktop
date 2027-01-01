@@ -1,6 +1,7 @@
 #ifndef VERDANDI_ZIPFORMER2_H_
 #define VERDANDI_ZIPFORMER2_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>

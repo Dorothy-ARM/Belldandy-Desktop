@@ -24,7 +24,7 @@ fn cxx_runtime_dir(build: &str, file_name: &str) -> Option<String> {
     }
 }
 
-fn configure(src: &str, build: &str, msvc: bool) -> Command {
+fn configure(src: &str, build: &str) -> Command {
     let mut cmd = Command::new("cmake");
     cmd.args([
         "-S",
@@ -34,9 +34,6 @@ fn configure(src: &str, build: &str, msvc: bool) -> Command {
         "-DCMAKE_BUILD_TYPE=Release",
         "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
     ]);
-    if msvc {
-        cmd.arg("-DCMAKE_CXX_FLAGS=/Zc:__cplusplus");
-    }
     cmd
 }
 
@@ -50,9 +47,9 @@ fn main() {
         "hoshidicts is empty - run `git submodule update --init --recursive`"
     );
 
-    if !configure(&src, &build, msvc).status().unwrap().success() {
+    if !configure(&src, &build).status().unwrap().success() {
         fs::remove_dir_all(&build).ok();
-        run(&mut configure(&src, &build, msvc));
+        run(&mut configure(&src, &build));
     }
     run(Command::new("cmake").args([
         "--build",
@@ -109,6 +106,7 @@ fn main() {
         }
     }
 
+    println!("cargo:rerun-if-changed=hoshidicts/CMakeLists.txt");
     println!("cargo:rerun-if-changed=hoshidicts/src");
     println!("cargo:rerun-if-changed=hoshidicts/include");
 }

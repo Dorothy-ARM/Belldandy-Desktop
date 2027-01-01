@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -14,7 +14,10 @@ use uuid::Uuid;
 use crate::sync::client::{self, GoogleDriveError};
 use crate::sync::gdrive::manager;
 
-const SERVICE: &str = "moe.dorothy1210.belldandy";
+const SERVICE: &str = "misaka.dorothy1210.belldandy";
+const LEGACY_SERVICE: &str = "moe.dorothy1210.belldandy";
+const TOKEN_KEYS: [&str; 4] = ["accessToken", "refreshToken", "clientId", "tokenClientId"];
+const CUSTOM_KEYS: [&str; 2] = ["customClientId", "customClientSecret"];
 const SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
 const BUILTIN_CLIENT_ID: &str = match option_env!("BELLDANDY_GOOGLE_CLIENT_ID") {
     Some(id) if !id.is_empty() => id,
@@ -117,7 +120,7 @@ pub async fn save_oauth_config(
                 let _ = save_token("customClientSecret", &old);
             }
             None => {
-                entry("customClientSecret").delete_credential().ok();
+                credentials()?.delete(SERVICE, "customClientSecret").ok();
             }
         }
         if let Some(old_id) = prev_custom_id {
@@ -126,7 +129,7 @@ pub async fn save_oauth_config(
         return Err(error);
     }
     if client_changed {
-        clear_tokens();
+        clear_tokens()?;
         manager::reset_for_oauth_client_change()
             .await
             .map_err(|error| error.to_string())?;
@@ -137,21 +140,17 @@ pub async fn save_oauth_config(
 pub async fn clear_oauth_config() -> Result<OAuthConfigInfo, String> {
     let (previous_id, _) = resolved_credentials();
     let prev_custom_id = get_token("customClientId");
-    match entry("customClientId").delete_credential() {
-        Ok(()) | Err(keyring_core::Error::NoEntry) => {}
-        Err(error) => return Err(format!("Failed to clear customClientId: {error}")),
-    }
-    if let Err(error) = entry("customClientSecret").delete_credential()
-        && !matches!(error, keyring_core::Error::NoEntry)
-    {
+    let store = credentials()?;
+    store.clear("customClientId")?;
+    if let Err(error) = store.clear("customClientSecret") {
         if let Some(old_id) = prev_custom_id {
             let _ = save_token("customClientId", &old_id);
         }
-        return Err(format!("Failed to clear customClientSecret: {error}"));
+        return Err(error);
     }
     let (next_id, _) = resolved_credentials();
     if previous_id != next_id {
-        clear_tokens();
+        clear_tokens()?;
         manager::reset_for_oauth_client_change()
             .await
             .map_err(|error| error.to_string())?;
@@ -175,24 +174,80 @@ pub fn init_store() {
     keyring_core::set_default_store(windows_native_keyring_store::Store::new().unwrap());
 }
 
-fn entry(key: &str) -> keyring_core::Entry {
-    keyring_core::Entry::new(SERVICE, key).unwrap()
+// Serialize each read-through copy with writes and logout. Otherwise a pending
+// legacy read could put a token back just after both entries were deleted.
+static KEYRING_LOCK: Mutex<()> = Mutex::new(());
+const CLEARED: &str = "<belldandy:credential-cleared>";
+
+struct Credentials(Arc<keyring_core::CredentialStore>);
+
+fn credentials() -> Result<Credentials, String> {
+    keyring_core::get_default_store()
+        .map(Credentials)
+        .ok_or_else(|| "Credential store unavailable".to_string())
+}
+
+impl Credentials {
+    fn get(&self, key: &str) -> Option<String> {
+        let _guard = KEYRING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let current = self.0.build(SERVICE, key, None).ok()?;
+        match current.get_password() {
+            Ok(value) => (value != CLEARED).then_some(value),
+            Err(keyring_core::Error::NoEntry)
+                if TOKEN_KEYS.contains(&key) || CUSTOM_KEYS.contains(&key) => {
+                let legacy = self.0.build(LEGACY_SERVICE, key, None).ok()?;
+                let value = legacy.get_password().ok()?;
+                let _ = current.set_password(&value);
+                Some(value)
+            }
+            // Never replace a newer secret on a transient access error.
+            Err(_) => None,
+        }
+    }
+
+    fn delete(&self, service: &str, key: &str) -> Result<(), String> {
+        match self.0.build(service, key, None).and_then(|e| e.delete_credential()) {
+            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+            Err(error) => Err(format!("Failed to clear {service}/{key}: {error}")),
+        }
+    }
+
+    fn clear(&self, key: &str) -> Result<(), String> {
+        let _guard = KEYRING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Remove the fallback first. If the legacy store refuses deletion,
+        // block re-import across restarts and report the failure to the caller.
+        if let Err(error) = self.delete(LEGACY_SERVICE, key) {
+            self.0.build(SERVICE, key, None)
+                .and_then(|entry| entry.set_password(CLEARED))
+                .map_err(|e| format!("{error}. Failed to disable {key}: {e}"))?;
+            return Err(error);
+        }
+        self.delete(SERVICE, key)
+    }
+
+    fn clear_tokens(&self) -> Result<(), String> {
+        let mut result = Ok(());
+        for key in TOKEN_KEYS {
+            // Try every key even if the store rejects one deletion.
+            result = result.and(self.clear(key));
+        }
+        result
+    }
 }
 
 fn get_token(key: &str) -> Option<String> {
-    entry(key).get_password().ok()
+    credentials().ok()?.get(key)
 }
 
 fn save_token(key: &str, value: &str) -> Result<(), String> {
-    entry(key)
-        .set_password(value)
+    let _guard = KEYRING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    credentials()?.0.build(SERVICE, key, None)
+        .and_then(|entry| entry.set_password(value))
         .map_err(|e| format!("Failed to save {key}\n{e}"))
 }
 
-pub fn clear_tokens() {
-    for key in ["accessToken", "refreshToken", "clientId", "tokenClientId"] {
-        entry(key).delete_credential().ok();
-    }
+pub fn clear_tokens() -> Result<(), String> {
+    credentials()?.clear_tokens()
 }
 
 fn not_authenticated() -> String {
@@ -277,12 +332,12 @@ async fn authorize() -> Result<(), String> {
     let refresh = tokens
         .refresh_token
         .ok_or("Google did not return a refresh token")?;
-    clear_tokens();
+    clear_tokens()?;
     if let Err(error) = save_token("accessToken", &tokens.access_token)
         .and_then(|_| save_token("refreshToken", &refresh))
         .and_then(|_| save_token("tokenClientId", &client_id))
     {
-        clear_tokens();
+        clear_tokens()?;
         return Err(error);
     }
     manager::reset_cursor().map_err(|error| error.to_string())
@@ -338,7 +393,7 @@ pub async fn refresh_access_token() -> Result<String, GoogleDriveError> {
                         )
                     }));
         if permanent {
-            clear_tokens();
+            clear_tokens()?;
             return Err("Failed to refresh token\nPlease sign in again"
                 .to_string()
                 .into());
@@ -434,4 +489,75 @@ fn respond(stream: &mut TcpStream, status: u16, body: &str) {
         body.len()
     );
     stream.write_all(response.as_bytes()).ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use keyring_core::{Entry, Error, mock};
+
+    fn entry(store: &Credentials, service: &str, key: &str) -> Entry {
+        store.0.build(service, key, None).unwrap()
+    }
+
+    fn fail_once(entry: &Entry) {
+        entry.as_any().downcast_ref::<mock::Cred>().unwrap()
+            .set_error(Error::Invalid("mock".into(), "unavailable".into()));
+    }
+
+    #[test]
+    fn imports_only_known_keys_and_prefers_current_credentials() {
+        let store = Credentials(mock::Store::new().unwrap());
+        for key in TOKEN_KEYS.into_iter().chain(CUSTOM_KEYS) {
+            let old = entry(&store, LEGACY_SERVICE, key);
+            let new = entry(&store, SERVICE, key);
+            old.set_password("legacy").unwrap();
+            assert_eq!(store.get(key).as_deref(), Some("legacy"));
+            assert_eq!(new.get_password().unwrap(), "legacy");
+            new.set_password("new").unwrap();
+            fail_once(&new);
+            assert_eq!(store.get(key), None);
+            assert_eq!(store.get(key).as_deref(), Some("new"));
+            assert_eq!(old.get_password().unwrap(), "legacy");
+        }
+        entry(&store, LEGACY_SERVICE, "unrelated").set_password("old").unwrap();
+        assert_eq!(store.get("unrelated"), None);
+    }
+
+    #[test]
+    fn logout_clears_both_services_and_preserves_custom_client() {
+        let store = Credentials(mock::Store::new().unwrap());
+        for key in TOKEN_KEYS.into_iter().chain(CUSTOM_KEYS) {
+            entry(&store, LEGACY_SERVICE, key).set_password("legacy").unwrap();
+        }
+        assert!(store.get("accessToken").is_some());
+        store.clear_tokens().unwrap();
+        store.clear_tokens().unwrap();
+        for key in TOKEN_KEYS {
+            assert_eq!(store.get(key), None);
+            assert!(matches!(entry(&store, LEGACY_SERVICE, key).get_password(), Err(Error::NoEntry)));
+        }
+        for key in CUSTOM_KEYS {
+            assert_eq!(store.get(key).as_deref(), Some("legacy"));
+            store.clear(key).unwrap();
+            assert_eq!(store.get(key), None);
+            assert!(matches!(entry(&store, LEGACY_SERVICE, key).get_password(), Err(Error::NoEntry)));
+        }
+    }
+
+    #[test]
+    fn failed_legacy_delete_blocks_reimport_and_allows_retry() {
+        let store = Credentials(mock::Store::new().unwrap());
+        let old = entry(&store, LEGACY_SERVICE, "accessToken");
+        old.set_password("old").unwrap();
+        entry(&store, LEGACY_SERVICE, "refreshToken").set_password("refresh").unwrap();
+        fail_once(&old);
+        assert!(store.clear_tokens().is_err());
+        assert_eq!(old.get_password().unwrap(), "old");
+        assert_eq!(store.get("accessToken"), None);
+        assert_eq!(store.get("refreshToken"), None);
+        store.clear_tokens().unwrap();
+        assert!(matches!(old.get_password(), Err(Error::NoEntry)));
+        assert_eq!(store.get("accessToken"), None);
+    }
 }

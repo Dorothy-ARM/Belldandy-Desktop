@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <exception>
+#include <initializer_list>
 #include <stdexcept>
 
 #if defined(_MSC_VER) && !defined(__restrict__)

@@ -128,6 +128,18 @@ export const aboutLicenses = [
     "title": "Attribution",
     "entries": [
       {
+        "name": "Hoshi Reader Desktop (Manhhao)",
+        "license": "GPLv3",
+        "url": "https://github.com/Manhhao/Hoshi-Reader-Desktop",
+        "text": null
+      },
+      {
+        "name": "Hoshi Reader Android (HuangAntimony)",
+        "license": "GPLv3",
+        "url": "https://github.com/HuangAntimony/Hoshi-Reader-Android",
+        "text": null
+      },
+      {
         "name": "Artwork",
         "license": "@i_am_onizame",
         "url": "https://x.com/i_am_onizame/status/2074108413546807451",

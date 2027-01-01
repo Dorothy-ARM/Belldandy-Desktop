@@ -24,6 +24,7 @@ mod local_audio;
 #[cfg(windows)]
 mod media_controls;
 mod menu_theme;
+mod migration;
 mod pcm;
 mod profiles;
 mod report;
@@ -52,14 +53,6 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(
-            tauri_plugin_window_state::Builder::default()
-                .with_state_flags(
-                    tauri_plugin_window_state::StateFlags::all()
-                        & !tauri_plugin_window_state::StateFlags::VISIBLE,
-                )
-                .build(),
-        )
         .manage(OpenBook::default())
         .manage(LookupState::default())
         .manage(anki::AnkiState::default())
@@ -237,7 +230,20 @@ pub fn run() {
         ])
         .setup(|app| {
             use tauri::Manager;
-            app.manage(profiles::Profiles::open(app.path().app_data_dir()?));
+            let data_dir = app.path().app_data_dir()?;
+            if let Err(error) = migration::migrate(&data_dir) {
+                eprintln!("Belldandy data migration failed, legacy data retained: {error}");
+            }
+            // The plugin reads .window-state.json when registered.
+            app.handle().plugin(
+                tauri_plugin_window_state::Builder::default()
+                    .with_state_flags(
+                        tauri_plugin_window_state::StateFlags::all()
+                            & !tauri_plugin_window_state::StateFlags::VISIBLE,
+                    )
+                    .build(),
+            )?;
+            app.manage(profiles::Profiles::open(data_dir));
             app.manage(hachidori::Hachidori::new(app.handle().clone()));
             #[cfg(windows)]
             media_controls::set_app_id(&app.config().identifier).ok();

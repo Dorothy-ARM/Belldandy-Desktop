@@ -64,7 +64,8 @@ target_link_libraries(hoshidicts PRIVATE
 )
 
 if(MSVC)
-    target_compile_options(hoshidicts PRIVATE /utf-8)
+    # Keep CMake's default runtime and exception flags for all bundled libraries.
+    target_compile_options(hoshidicts PRIVATE /utf-8 /Zc:__cplusplus /EHsc)
 endif()
 
 if(HOSHIDICTS_CLI)

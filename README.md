@@ -1,75 +1,42 @@
-<div align="center">
+# Belldandy Desktop
 
-# Hoshi Reader Desktop
+[![Download](https://img.shields.io/github/v/release/Dorothy-ARM/Belldandy-Desktop?label=Download&logo=github)](https://github.com/Dorothy-ARM/Belldandy-Desktop/releases/latest)
+[![Build](https://github.com/Dorothy-ARM/Belldandy-Desktop/actions/workflows/publish.yml/badge.svg)](https://github.com/Dorothy-ARM/Belldandy-Desktop/actions/workflows/publish.yml)
+[![License](https://img.shields.io/github/license/Dorothy-ARM/Belldandy-Desktop)](LICENSE)
 
-![Language](https://img.shields.io/github/languages/top/Manhhao/Hoshi-Reader-Desktop)
-![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey)
-![License](https://img.shields.io/github/license/Manhhao/Hoshi-Reader-Desktop)
-
-Desktop version of [Hoshi Reader](https://github.com/Manhhao/Hoshi-Reader) and [Hoshi Reader Android](https://github.com/HuangAntimony/Hoshi-Reader-Android), made using Tauri and Svelte.
-<p align="center">
-    <img src=".github/screenshots/home.png" width="49%" alt="home">
-    <img src=".github/screenshots/reader.png" width="49%" alt="reader">
-    <img src=".github/screenshots/shelf.png" width="49%" alt="shelf">
-    <img src=".github/screenshots/statistics.png" width="49%" alt="statistics">
-    <img src=".github/screenshots/gallery.png" width="49%" alt="gallery">
-    <img src=".github/screenshots/dictionary.png" width="49%" alt="dictionary">
-</p>
-
-</div>
+[Belldandy Desktop](https://github.com/Dorothy-ARM/Belldandy-Desktop) is an English and Japanese EPUB reader for Windows and macOS. Read along with an audiobook, look up a word in context, and send the sentence and audio to Anki.
 
 ## Download
 
-[![Download](https://img.shields.io/github/v/release/Manhhao/Hoshi-Reader-Desktop?label=Download&style=for-the-badge&logo=github&color=5283f7)](https://github.com/Manhhao/Hoshi-Reader-Desktop/releases/latest)
-
-Download the `.dmg` for macOS 15+ (Apple Silicon) or the `-setup.exe` for Windows.
+Choose the Windows x64 `-setup.exe` or the Apple Silicon `.dmg` for macOS 15+ from the [latest release](https://github.com/Dorothy-ARM/Belldandy-Desktop/releases/latest). The companion app is [Belldandy for Android](https://github.com/Dorothy-ARM/Belldandy).
 
 ## Features
 
-- Vertical (縦書き) and horizontal (横書き) text
-- Pop-up dictionary with support for Yomitan term, frequency, pitch and kanji dictionaries
-- Audio support for local and remote sources
-- Sasayaki (audiobooks)
-- Reading statistics
-- Mining using AnkiConnect (mainly supports handlebars used by [Lapis](https://github.com/donkuri/lapis#how-to-use-lapis))
-- Syncing of books, shelves, bookmarks, highlights and Sasayaki with iOS and Android
+- Read horizontally or vertically. Switch between English and Japanese profiles with separate dictionary and Anki settings.
+- Look up terms, frequencies, pitch accents and kanji with Yomitan dictionaries.
+- Follow audiobooks in Sasayaki. On Windows, Verdandi transcribes English offline after the model download and Nakuru transcribes Japanese. System speech transcription on Mac requires macOS 26 or later.
+- Mine English cards with Lapis-EN and AnkiConnect, or use the Japanese mining templates.
+- Track reading time, export books to Fushi as `.hoshi` files and sync your library through Google Drive.
+
+## Upgrading to 1.0.0
+
+Close the previous app before starting the new one. Allow space for a second copy of your library. On first launch, Belldandy copies the contents of `moe.dorothy1210.belldandy` to its sibling `misaka.dorothy1210.belldandy` if the new directory has no library or profile data. Existing files are preserved, links are skipped and the old directory remains available for rollback. A `.migrated-from-moe` marker prevents re-import.
+
+Google Drive credentials transfer through the system keyring when first read. Signing out clears the login tokens for **both** identifiers. Clearing the custom OAuth configuration also removes its old keyring entries.
 
 ## Development
 
-### Prerequisites
-
-- [Rust](https://rustup.rs/) 1.88+
-- [Node.js](https://nodejs.org/) 22.12+
-- [pnpm](https://pnpm.io/)
-- [CMake](https://cmake.org/) 3.24+
-- A C++23 compiler
-  - macOS: Xcode Command Line Tools
-  - Windows: Visual Studio with *Desktop development with C++ workload* and *C++ Clang tools for Windows*
-
-### Run
+Use Rust 1.99+, Node.js 24, pnpm 11.5.0 and CMake 3.31+ with a C++23 compiler. Install Visual Studio's Desktop development with C++ workload on Windows or Xcode with the macOS SDK and Swift on macOS.
 
 ```sh
-pnpm install
+pnpm install --frozen-lockfile
+pnpm check
 pnpm tauri dev
 ```
 
-### Build
+Run `pnpm tauri build` to build platform bundles. For Google Drive, configure a desktop OAuth client in the app or provide `BELLDANDY_GOOGLE_CLIENT_ID` and `BELLDANDY_GOOGLE_CLIENT_SECRET` at build time.
 
-Build release bundles without signing keys:
-
-```sh
-pnpm tauri build --no-sign --config '{"bundle":{"createUpdaterArtifacts":false}}'
-```
-
-To enable Google Drive sync, set `HOSHI_GOOGLE_CLIENT_ID` and `HOSHI_GOOGLE_CLIENT_SECRET` from your own Google Cloud project before building.
-
-## Contributing
-
-If you're planning on contributing something significant, please open an issue or message me on Discord ([manhhao](https://discord.com/users/278886957667319808)) first.
-
-## Issues
-
-Please open an issue [here](https://github.com/Manhhao/Hoshi-Reader-Desktop/issues) or in the TMW thread.
+Report problems in [Belldandy Desktop issues](https://github.com/Dorothy-ARM/Belldandy-Desktop/issues).
 
 ## Libraries
 
@@ -88,6 +55,8 @@ Please open an issue [here](https://github.com/Manhhao/Hoshi-Reader-Desktop/issu
 | [Lucide](https://github.com/lucide-icons/lucide) | ISC |
 
 ## Attribution
+
+Belldandy Desktop is a GPLv3 fork of [Hoshi Reader Desktop by Manhhao](https://github.com/Manhhao/Hoshi-Reader-Desktop). Credit also goes to [Hoshi Reader by Manhhao](https://github.com/Manhhao/Hoshi-Reader) and [Hoshi Reader Android by HuangAntimony](https://github.com/HuangAntimony/Hoshi-Reader-Android) (GPLv3) and their contributors. The [Verdandi source and model notes](src-tauri/third_party/verdandi/PROVENANCE.md) document the engine and model licenses.
 
 | Name | Description | License |
 | :--- | :--- | :--- |

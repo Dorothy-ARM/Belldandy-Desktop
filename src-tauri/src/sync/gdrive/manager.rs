@@ -462,7 +462,7 @@ pub async fn stop() {
 pub async fn sign_out() -> SyncResult<()> {
     stop().await;
     reset_connection(false)?;
-    auth::clear_tokens();
+    auth::clear_tokens()?;
     Ok(())
 }
 

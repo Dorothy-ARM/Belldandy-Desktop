@@ -4,6 +4,15 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag for the selected ref (defaults to its tag or v1.0.0)'
+        required: false
+        type: string
+
+env:
+  RELEASE_TAG: ${{ inputs.tag_name || (github.ref_type == 'tag' && github.ref_name) || 'v1.0.0' }}
 
 jobs:
   publish-tauri:
@@ -14,26 +23,36 @@ jobs:
       matrix:
         include:
           - platform: 'macos-latest'
-            args: '--target aarch64-apple-darwin'
+            target: aarch64-apple-darwin
+            args: '--bundles app,dmg'
           - platform: 'windows-latest'
+            target: x86_64-pc-windows-msvc
             args: '--bundles nsis'
 
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v7
-
-      - name: setup pnpm
-        uses: pnpm/action-setup@v6
+      - uses: actions/checkout@v4
 
       - name: setup node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v4
         with:
-          node-version: lts/*
+          node-version: 24
+
+      - name: Check release tag against the selected source
+        run: node -e "if (process.env.RELEASE_TAG !== 'v' + require('./package.json').version) throw Error('Release tag and package version differ')"
+
+      # Read the exact pnpm version from package.json's packageManager.
+      - name: setup pnpm
+        uses: pnpm/action-setup@v4
 
       - name: install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin' || '' }}
+          targets: ${{ matrix.target }}
+
+      - name: Set macOS deployment target for CMake and Swift
+        if: runner.os == 'macOS'
+        run: echo 'MACOSX_DEPLOYMENT_TARGET=15.0' >> "$GITHUB_ENV"
 
       - name: install frontend dependencies
         run: pnpm install --frozen-lockfile
@@ -53,9 +72,9 @@ jobs:
           HOSHI_GOOGLE_CLIENT_ID: ${{ secrets.HOSHI_GOOGLE_CLIENT_ID }}
           HOSHI_GOOGLE_CLIENT_SECRET: ${{ secrets.HOSHI_GOOGLE_CLIENT_SECRET }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: 'Belldandy Desktop ${{ github.ref_name }}'
+          tagName: ${{ env.RELEASE_TAG }}
+          releaseName: 'Belldandy Desktop ${{ env.RELEASE_TAG }}'
           releaseBody: 'See the assets to download this version and install.'
-          releaseDraft: true
+          releaseDraft: false
           prerelease: false
-          args: ${{ matrix.args }}
+          args: --target ${{ matrix.target }} ${{ matrix.args }}

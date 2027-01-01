@@ -953,6 +953,7 @@ impl EnglishAligner {
         }
     }
 
+    #[cfg(test)]
     pub fn total_matchable_chars(&self) -> usize {
         let mut by_ch: HashMap<usize, usize> = HashMap::new();
         for u in &self.book_units {
@@ -3604,7 +3605,7 @@ mod tests {
         };
 
         let appdata = PathBuf::from(std::env::var("APPDATA").expect("APPDATA"));
-        let belldandy_dir = appdata.join("moe.dorothy1210.belldandy");
+        let belldandy_dir = crate::migration::live_data_dir(&appdata);
         let hp_dir = belldandy_dir
             .join("Books")
             .join("1 - Harry Potter and the Philosopher's Stone");
