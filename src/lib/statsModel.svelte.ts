@@ -52,8 +52,16 @@ export function startOfYear(date: Date): Date {
   return new Date(date.getFullYear(), 0, 1);
 }
 
-export function readingSpeed(day: { charactersRead: number; readingTime: number }): number {
-  return day.readingTime > 0 ? Math.trunc((day.charactersRead / day.readingTime) * 3600) : 0;
+export function readingSpeed(day: {
+  charactersRead: number;
+  readingTime: number;
+  speedCharacters?: number;
+  speedTime?: number;
+}): number {
+  const hasExplicitSpeed = day.speedTime !== undefined || day.speedCharacters !== undefined;
+  const chars = hasExplicitSpeed ? (day.speedCharacters ?? 0) : day.charactersRead;
+  const time = hasExplicitSpeed ? (day.speedTime ?? 0) : day.readingTime;
+  return time > 0 && chars > 0 ? Math.trunc((chars / time) * 3600) : 0;
 }
 
 export function formatUnits(seconds: number): string {
@@ -77,7 +85,7 @@ export function formatNumber(value: number): string {
 }
 
 function emptyDay(key: string): ReadingDay {
-  return { dateKey: key, charactersRead: 0, readingTime: 0 };
+  return { dateKey: key, charactersRead: 0, readingTime: 0, speedCharacters: 0, speedTime: 0 };
 }
 
 function sum(days: ReadingDay[], key: string): ReadingDay {
@@ -86,6 +94,8 @@ function sum(days: ReadingDay[], key: string): ReadingDay {
       dateKey: key,
       charactersRead: total.charactersRead + day.charactersRead,
       readingTime: total.readingTime + day.readingTime,
+      speedCharacters: (total.speedCharacters ?? 0) + (day.speedCharacters ?? 0),
+      speedTime: (total.speedTime ?? 0) + (day.speedTime ?? 0),
     }),
     emptyDay(key),
   );
@@ -97,9 +107,9 @@ export class StatisticsModel {
   books = $derived.by(() => {
     if (this.languageFilter === "all") return this.allBooks;
     return this.allBooks.filter((book) => {
-      const lang = (book.bookLanguage ?? "").toLowerCase();
-      if (this.languageFilter === "en") return lang.startsWith("en");
-      return !lang.startsWith("en");
+      const lang = (book.bookLanguage ?? "").trim().toLowerCase();
+      if (this.languageFilter === "en") return lang === "en" || lang.startsWith("en-") || lang === "eng";
+      return lang === "ja" || lang.startsWith("ja-") || lang === "jp" || lang === "jpn";
     });
   });
   period = $state<StatisticsPeriod>("Week");
@@ -120,6 +130,8 @@ export class StatisticsModel {
         const entry = grouped.get(day.dateKey) ?? emptyDay(day.dateKey);
         entry.charactersRead += day.charactersRead;
         entry.readingTime += day.readingTime;
+        entry.speedCharacters = (entry.speedCharacters ?? 0) + (day.speedCharacters ?? 0);
+        entry.speedTime = (entry.speedTime ?? 0) + (day.speedTime ?? 0);
         grouped.set(day.dateKey, entry);
       }
     }
@@ -135,6 +147,8 @@ export class StatisticsModel {
       const entry = grouped.get(key) ?? emptyDay(key);
       entry.charactersRead += day.charactersRead;
       entry.readingTime += day.readingTime;
+      entry.speedCharacters = (entry.speedCharacters ?? 0) + (day.speedCharacters ?? 0);
+      entry.speedTime = (entry.speedTime ?? 0) + (day.speedTime ?? 0);
       grouped.set(key, entry);
     }
     return grouped;
@@ -255,16 +269,18 @@ export class StatisticsModel {
       : (this.buckets(this.referenceDate).find((day) => day.dateKey === this.selectedKey) ?? null),
   );
 
-  // Separate reading-only bucket (excluding anime/video watch time) so reading speed
-  // in Daily Stats reflects actual novel/book reading speed, not mixed video watch time!
+  // Separate reading-only bucket (excluding anime/video and galgame playtime) using the
+  // same valid-session speed denominator (chars > 0 && time >= 10s) as Trend Report.
   private readingByDay = $derived.by(() => {
     const grouped = new Map<string, ReadingDay>();
     for (const book of this.books) {
-      if (book.mediaKind === "video") continue;
+      if (book.mediaKind === "video" || book.mediaKind === "game") continue;
       for (const day of book.days) {
         const entry = grouped.get(day.dateKey) ?? emptyDay(day.dateKey);
         entry.charactersRead += day.charactersRead;
         entry.readingTime += day.readingTime;
+        entry.speedCharacters = (entry.speedCharacters ?? 0) + (day.speedCharacters ?? 0);
+        entry.speedTime = (entry.speedTime ?? 0) + (day.speedTime ?? 0);
         grouped.set(day.dateKey, entry);
       }
     }
@@ -278,6 +294,8 @@ export class StatisticsModel {
       const entry = grouped.get(key) ?? emptyDay(key);
       entry.charactersRead += day.charactersRead;
       entry.readingTime += day.readingTime;
+      entry.speedCharacters = (entry.speedCharacters ?? 0) + (day.speedCharacters ?? 0);
+      entry.speedTime = (entry.speedTime ?? 0) + (day.speedTime ?? 0);
       grouped.set(key, entry);
     }
     return grouped;
@@ -339,6 +357,8 @@ export class StatisticsModel {
         ...book,
         readingTime: book.days.reduce((total, day) => total + day.readingTime, 0),
         charactersRead: book.days.reduce((total, day) => total + day.charactersRead, 0),
+        speedCharacters: book.days.reduce((total, day) => total + (day.speedCharacters ?? 0), 0),
+        speedTime: book.days.reduce((total, day) => total + (day.speedTime ?? 0), 0),
       }))
       .sort((a, b) => b.readingTime - a.readingTime);
   });

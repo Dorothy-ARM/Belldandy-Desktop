@@ -191,6 +191,6 @@
     style:transform={hoveredDay.below ? "translateX(-50%)" : "translate(-50%, -100%)"}
   >
     <span class="font-semibold">{dayMonthYear.format(keyToDate(hoveredDay.key))}</span>
-    <span>{formatUnits(day?.readingTime ?? 0)}{t("，", ", ")}{day?.charactersRead ?? 0} {t("字", "characters")}</span>
+    <span>{formatUnits(day?.readingTime ?? 0)}{t("，", ", ")}{formatNumber(day?.charactersRead ?? 0)} {t("字", "characters")}</span>
   </div>
 {/if}

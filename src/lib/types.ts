@@ -86,6 +86,8 @@ export type ReadingDay = {
   dateKey: string;
   charactersRead: number;
   readingTime: number;
+  speedCharacters?: number;
+  speedTime?: number;
 };
 
 export type BookStatistics = {

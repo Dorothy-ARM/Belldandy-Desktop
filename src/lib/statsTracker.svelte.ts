@@ -143,12 +143,16 @@ export class StatsTracker {
 
   private async saveStats() {
     if (statsConfig.statisticsSkipEmptySessions && this.currentSession.charactersRead === 0) return;
-    this.applySessions(
-      await invoke<Sessions>("save_reading_session", {
+    try {
+      const updated = await invoke<Sessions>("save_reading_session", {
         folder: this.folder,
         sessionId: this.sessionId,
         session: $state.snapshot(this.currentSession),
-      }),
-    );
+      });
+      this.applySessions(updated);
+    } catch (error) {
+      // Preserve in-memory history and current session on disk read/save error.
+      console.error("Failed to save reading session:", error);
+    }
   }
 }

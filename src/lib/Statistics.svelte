@@ -36,7 +36,7 @@
       case "game":
         return "Galgame";
       case "audiobook":
-        return t("有声书", "Audio");
+        return t("轻小说·听读", "Book · Audio");
       default:
         return t("书籍", "Book");
     }
@@ -226,7 +226,11 @@
                     <span class="text-xs text-base-content/50">{t("字数", "Characters")}</span>
                   </div>
                   <div class="hidden w-24 flex-col items-end @2xl:flex">
-                    <span class="text-sm tabular-nums">{formatNumber(readingSpeed(book))} {t("字/小时", "/ h")}</span>
+                    <span class="text-sm tabular-nums">
+                      {book.mediaKind !== "video" && book.mediaKind !== "game" && readingSpeed(book) > 0
+                        ? `${formatNumber(readingSpeed(book))} ${t("字/小时", "/ h")}`
+                        : "—"}
+                    </span>
                     <span class="text-xs text-base-content/50">{t("阅读速度", "Reading Speed")}</span>
                   </div>
                 </li>

@@ -93,6 +93,7 @@
   type LearningReport = {
     language: string;
     dayStartHour: number;
+    resetMinutes: number;
     sources: ReportSources;
     summary: ReportSummary;
     weeklyTime: WeeklyTimePoint[];
@@ -101,6 +102,11 @@
     readingSpeed: ReadingSpeedPoint[];
     miningSources: MiningSourceStat[];
     topBooks: BookReportItem[];
+  };
+
+  type ExportReportResult = {
+    path: string;
+    opened: boolean;
   };
 
   type SeriesDef = {
@@ -120,7 +126,10 @@
 
   let includeAnki = $state(true);
   let includeFushi = $state(true);
-  let dayStartHour = $state(5);
+  // "sync" inherits the minute-exact reset time from Daily Stats; users can still override to 00:00 / 04:00 / 05:00.
+  let resetMode = $state<"sync" | "0" | "240" | "300">("sync");
+  let splitAudiobook = $state(false);
+  let hiddenSeries = $state<Record<string, boolean>>({});
   let loading = $state(false);
   let exporting = $state(false);
   let error = $state<string | null>(null);
@@ -130,13 +139,43 @@
 
   let loadSeq = 0;
 
-  const timeSeries: SeriesDef[] = [
-    { key: "anki", label: t("背单词", "Anki"), color: "#4da3ff" },
-    { key: "video", label: t("看番", "Video"), color: "#f59e56" },
-    { key: "reading", label: t("读轻小说", "Reading"), color: "#76d18a" },
-    { key: "audiobook", label: t("听有声书", "Audiobook"), color: "#b088f9" },
-    { key: "game", label: "Galgame", color: "#f472b6" },
-  ];
+  const effectiveResetMinutes = $derived(
+    resetMode === "sync"
+      ? Math.max(0, Math.min(1439, Math.round(statsConfig.statisticsResetTime * 60)))
+      : Number(resetMode),
+  );
+
+  function formatResetLabel(minutes: number): string {
+    const clamped = Math.max(0, Math.min(1439, Math.round(minutes)));
+    return `${String(Math.floor(clamped / 60)).padStart(2, "0")}:${String(clamped % 60).padStart(2, "0")}`;
+  }
+
+  const allTimeSeries = $derived.by<SeriesDef[]>(() => {
+    const isEn = (report?.language ?? language) === "en";
+    if (splitAudiobook) {
+      return [
+        { key: "anki", label: t("背单词", "Anki"), color: "#4da3ff" },
+        { key: "video", label: t("看番", "Video"), color: "#f59e56" },
+        { key: "readingOnly", label: isEn ? t("无音频英文书", "Non-audio Books") : t("无音频轻小说", "Non-audio Novels"), color: "#76d18a" },
+        { key: "audiobook", label: isEn ? t("绑定音频英文书", "Audio-linked Books") : t("绑定音频轻小说", "Audio-linked Novels"), color: "#b088f9" },
+        { key: "game", label: "Galgame", color: "#f472b6" },
+      ];
+    }
+    return [
+      { key: "anki", label: t("背单词", "Anki"), color: "#4da3ff" },
+      { key: "video", label: t("看番", "Video"), color: "#f59e56" },
+      { key: "reading", label: isEn ? t("英文阅读（含听读）", "Reading (incl. Audio)") : t("读轻小说（含听读）", "Reading (incl. Audio)"), color: "#76d18a" },
+      { key: "game", label: "Galgame", color: "#f472b6" },
+    ];
+  });
+
+  const activeTimeSeries = $derived(allTimeSeries.filter((s) => !hiddenSeries[s.key]));
+
+  function toggleSeries(key: string) {
+    const currentlyHidden = Boolean(hiddenSeries[key]);
+    if (!currentlyHidden && activeTimeSeries.length <= 1) return;
+    hiddenSeries = { ...hiddenSeries, [key]: !currentlyHidden };
+  }
 
   const miningSeries: SeriesDef[] = [
     { key: "ja", label: t("日语 Lapis", "JA Lapis"), color: "#4da3ff" },
@@ -150,7 +189,7 @@
     try {
       const data = await invoke<LearningReport>("build_learning_report", {
         language,
-        dayStartHour,
+        resetMinutes: effectiveResetMinutes,
         includeAnki,
         includeFushi,
         ankiDbPath: statsConfig.ankiDbPath || null,
@@ -175,7 +214,7 @@
     language;
     includeAnki;
     includeFushi;
-    dayStartHour;
+    effectiveResetMinutes;
     statsConfig.fushiDbPath;
     statsConfig.ankiDbPath;
     loadReport();
@@ -194,15 +233,17 @@
         filters: [{ name: "HTML", extensions: ["html"] }],
       });
       if (!outputPath) return;
-      await invoke<string>("export_learning_report_html", {
+      const res = await invoke<ExportReportResult>("export_learning_report_html", {
         report: snapshot,
         outputPath,
         openAfter: true,
       });
-      exportNotice = t("已导出并在浏览器打开", "Exported and opened in browser");
+      exportNotice = res.opened
+        ? t("已导出并在浏览器打开", "Exported and opened in browser")
+        : t(`已导出到 ${res.path}（未能自动打开浏览器）`, `Saved to ${res.path} (could not open browser)`);
       setTimeout(() => {
         exportNotice = null;
-      }, 4000);
+      }, 6000);
     } catch (e) {
       error = String(e);
     } finally {
@@ -240,11 +281,24 @@
     hitZones: Array<{ index: number; x: number; w: number; cx: number }>;
   };
 
+  function enrichTimeRows<T extends { reading: number; audiobook: number }>(
+    rows: T[],
+    decimals: number,
+  ): Array<T & { readingOnly: number }> {
+    const factor = 10 ** decimals;
+    const roundN = (v: number) => Math.round(v * factor) / factor;
+    return rows.map((r) => ({
+      ...r,
+      readingOnly: roundN(Math.max(0, r.reading - r.audiobook)),
+    }));
+  }
+
   function buildStackedGeometry(
     rows: Array<Record<string, unknown>>,
     series: SeriesDef[],
     xKey: string,
     height: number,
+    decimals = 1,
   ): StackedGeometry {
     const width = 920;
     const ml = 48;
@@ -253,7 +307,10 @@
     const mb = 30;
     const cw = width - ml - mr;
     const ch = height - mt - mb;
-    const totals = rows.map((r) => Number(r.total ?? 0));
+    const factor = 10 ** decimals;
+    const totals = rows.map((r) =>
+      Math.round(series.reduce((sum, s) => sum + Number(r[s.key] ?? 0), 0) * factor) / factor,
+    );
     const maxY = Math.max(1, ...totals) * 1.12;
     const xAt = (i: number) =>
       rows.length <= 1 ? ml + cw / 2 : ml + (i / (rows.length - 1)) * cw;
@@ -343,13 +400,17 @@
     };
   }
 
+  const weeklyTimeRows = $derived(report ? enrichTimeRows(report.weeklyTime, 1) : []);
+  const cumulativeTimeRows = $derived(report ? enrichTimeRows(report.cumulativeTime, 2) : []);
+
   const weeklyTimeGeo = $derived(
     report
       ? buildStackedGeometry(
-          report.weeklyTime as unknown as Array<Record<string, unknown>>,
-          timeSeries,
+          weeklyTimeRows as unknown as Array<Record<string, unknown>>,
+          activeTimeSeries,
           "weekStart",
           270,
+          1,
         )
       : null,
   );
@@ -357,10 +418,11 @@
   const cumulativeTimeGeo = $derived(
     report
       ? buildStackedGeometry(
-          report.cumulativeTime as unknown as Array<Record<string, unknown>>,
-          timeSeries,
+          cumulativeTimeRows as unknown as Array<Record<string, unknown>>,
+          activeTimeSeries,
           "date",
           240,
+          2,
         )
       : null,
   );
@@ -372,6 +434,7 @@
           miningSeries,
           "weekStart",
           215,
+          1,
         )
       : null,
   );
@@ -411,13 +474,26 @@
     return { width, height, ml, mr, mt, mb, cw, ch, ticks, pts, line, xLabels, rows };
   });
 
+  function clampTooltipPos(e: MouseEvent, rowCount: number): { x: number; y: number } {
+    const estH = 44 + rowCount * 22;
+    const estW = 240;
+    const x =
+      e.clientX + 14 + estW > window.innerWidth
+        ? Math.max(12, e.clientX - estW - 14)
+        : Math.max(12, e.clientX + 14);
+    const y = Math.max(12, Math.min(window.innerHeight - estH - 12, e.clientY - 24));
+    return { x, y };
+  }
+
   function showStackedTooltip(
     e: MouseEvent,
     row: Record<string, unknown>,
     series: SeriesDef[],
     titleKey: string,
     unit: string,
+    decimals = 1,
   ) {
+    const factor = 10 ** decimals;
     const rows: Array<{ label: string; value: string; color?: string }> = series
       .filter((s) => Number(row[s.key] ?? 0) > 0)
       .map((s) => ({
@@ -425,34 +501,42 @@
         value: `${row[s.key]} ${unit}`,
         color: s.color,
       }));
+    const visibleTotal =
+      Math.round(series.reduce((sum, s) => sum + Number(row[s.key] ?? 0), 0) * factor) / factor;
     rows.push({
       label: t("总计", "Total"),
-      value: `${row.total} ${unit}`,
+      value: `${visibleTotal} ${unit}`,
     });
+    const days = Number(row.days ?? 0);
+    const baseTitle = String(row[titleKey] ?? "");
+    const title = days > 0 && days < 7 ? `${baseTitle} (${days} ${t("天", "d")})` : baseTitle;
+    const pos = clampTooltipPos(e, rows.length);
     tooltip = {
-      x: Math.min(window.innerWidth - 230, e.clientX + 14),
-      y: Math.max(12, e.clientY - 24),
-      title: String(row[titleKey] ?? ""),
+      x: pos.x,
+      y: pos.y,
+      title,
       rows,
     };
   }
 
   function showSpeedTooltip(e: MouseEvent, row: ReadingSpeedPoint) {
+    const rows = [
+      {
+        label: t("阅读速度", "Speed"),
+        value: `${formatNumber(row.speedCph)} ${t("字/时", "ch/h")}`,
+        color: "#10b981",
+      },
+      {
+        label: t("字数", "Characters"),
+        value: `${formatNumber(row.chars)} (${row.hours} h)`,
+      },
+    ];
+    const pos = clampTooltipPos(e, rows.length);
     tooltip = {
-      x: Math.min(window.innerWidth - 230, e.clientX + 14),
-      y: Math.max(12, e.clientY - 24),
+      x: pos.x,
+      y: pos.y,
       title: row.weekStart,
-      rows: [
-        {
-          label: t("阅读速度", "Speed"),
-          value: `${formatNumber(row.speedCph)} ${t("字/时", "ch/h")}`,
-          color: "#10b981",
-        },
-        {
-          label: t("字数", "Characters"),
-          value: `${formatNumber(row.chars)} (${row.hours} h)`,
-        },
-      ],
+      rows,
     };
   }
 
@@ -505,14 +589,28 @@
         <label class="flex items-center gap-1.5 pl-1 text-base-content/70">
           <span>{t("日切", "Day start")}</span>
           <select
-            class="select select-xs select-bordered w-20"
-            bind:value={dayStartHour}
+            class="select select-xs select-bordered w-28"
+            bind:value={resetMode}
           >
-            <option value={0}>00:00</option>
-            <option value={4}>04:00</option>
-            <option value={5}>05:00</option>
+            <option value="sync">{t("跟随设置", "Sync")} ({formatResetLabel(Math.round(statsConfig.statisticsResetTime * 60))})</option>
+            <option value="0">00:00</option>
+            <option value="240">04:00</option>
+            <option value="300">05:00</option>
           </select>
         </label>
+        {#if (report?.summary.audiobookHours ?? 0) > 0}
+          <label
+            class="label cursor-pointer gap-1.5 rounded-full border border-base-300 px-2.5 py-0.5"
+            title={t("默认合并全部轻小说阅读；勾选后按“是否已绑定音频书籍”拆看（书籍维度，非逐条播放状态）", "All book reading is unified by default; check to split by audio-linked books (book-level, not per-session playback)")}
+          >
+            <input
+              type="checkbox"
+              class="checkbox checkbox-xs"
+              bind:checked={splitAudiobook}
+            />
+            <span>{t("按音频书籍拆看", "Split Audio-linked")}</span>
+          </label>
+        {/if}
       </div>
 
       <div class="flex items-center gap-2">
@@ -569,17 +667,26 @@
             </h2>
             <p class="mt-0.5 text-xs text-base-content/60">
               {s.startDate} — {s.endDate} · {t("共", "")} {s.totalDays} {t("天", "days")} ·
-              {t("日切", "Reset")} {String(report.dayStartHour).padStart(2, "0")}:00
+              {t("日切", "Reset")} {formatResetLabel(report.resetMinutes)}
+              {#if (report.weeklyTime.at(-1)?.days ?? 7) < 7}
+                · {t(`末周 ${report.weeklyTime.at(-1)?.days} 天`, `last week ${report.weeklyTime.at(-1)?.days}d`)}
+              {/if}
             </p>
           </div>
-          <div class="flex flex-wrap items-center gap-3 text-xs text-base-content/75">
-            {#each timeSeries as item (item.key)}
-              <span class="flex items-center gap-1.5">
+          <div class="flex flex-wrap items-center gap-2 text-xs text-base-content/75">
+            {#each allTimeSeries as item (item.key)}
+              {@const hidden = Boolean(hiddenSeries[item.key])}
+              <button
+                type="button"
+                aria-pressed={!hidden}
+                class="flex cursor-pointer items-center gap-1.5 rounded px-1.5 py-0.5 transition-opacity hover:bg-base-200 {hidden ? 'line-through opacity-40' : ''}"
+                onclick={() => toggleSeries(item.key)}
+              >
                 <span class="inline-block size-2.5 rounded-xs" style="background:{item.color}"></span>
                 {item.label}
-              </span>
+              </button>
             {/each}
-            <span class="flex items-center gap-1.5">
+            <span class="flex items-center gap-1.5 px-1">
               <span class="inline-block h-0.5 w-3 bg-base-content"></span>
               {t("总计", "Total")}
             </span>
@@ -615,10 +722,13 @@
 
         <div class="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-base-content/75 tabular-nums">
           <span>{t("背单词累计", "Anki")}: <b class="text-base-content">{s.ankiHours} h</b></span>
-          <span>{t("读轻小说累计", "Reading")}: <b class="text-base-content">{s.readingHours} h</b></span>
-          {#if s.audiobookHours > 0}
-            <span>{t("听有声书累计", "Audiobook")}: <b class="text-base-content">{s.audiobookHours} h</b></span>
-          {/if}
+          <span>
+            {report.language === "en" ? t("英文阅读累计", "Reading") : t("读轻小说累计", "Reading")}:
+            <b class="text-base-content">{s.readingHours} h</b>
+            {#if s.audiobookHours > 0}
+              <span class="text-base-content/55">({t("其中绑定音频书籍", "audio-linked books")} {s.audiobookHours} h)</span>
+            {/if}
+          </span>
           {#if s.videoHours > 0}
             <span>{t("看番累计", "Video")}: <b class="text-base-content">{s.videoHours} h</b></span>
           {/if}
@@ -698,10 +808,11 @@
                   onmousemove={(e) =>
                     showStackedTooltip(
                       e,
-                      report!.weeklyTime[z.index] as unknown as Record<string, unknown>,
-                      timeSeries,
+                      weeklyTimeRows[z.index] as unknown as Record<string, unknown>,
+                      activeTimeSeries,
                       "weekStart",
                       t("分钟/天", "min/d"),
+                      1,
                     )}
                   onmouseleave={hideTooltip}
                 />
@@ -782,10 +893,11 @@
                   onmousemove={(e) =>
                     showStackedTooltip(
                       e,
-                      report!.cumulativeTime[z.index] as unknown as Record<string, unknown>,
-                      timeSeries,
+                      cumulativeTimeRows[z.index] as unknown as Record<string, unknown>,
+                      activeTimeSeries,
                       "date",
                       t("小时", "h"),
+                      2,
                     )}
                   onmouseleave={hideTooltip}
                 />
@@ -1001,7 +1113,7 @@
         {#if report.topBooks.length > 0}
           <section class="flex flex-col gap-2">
             <h3 class="text-xs font-medium tracking-wide text-base-content/60 uppercase">
-              {t("书籍阅读明细 (Top 20)", "Top Books (Top 20)")}
+              {t("书籍阅读明细 (Top 25)", "Top Books (Top 25)")}
             </h3>
             <div class="card overflow-hidden border border-base-300 bg-base-100">
               <div class="max-h-96 overflow-y-auto">

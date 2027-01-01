@@ -68,12 +68,18 @@ pub type Sessions = HashMap<String, Timestamped<Option<ReadingSession>>>;
 pub struct ReadingTotal {
     pub characters_read: i64,
     pub reading_time: f64,
+    pub speed_characters: i64,
+    pub speed_time: f64,
 }
 
 impl ReadingTotal {
     fn add(&mut self, session: &ReadingSession) {
         self.characters_read += session.characters_read;
         self.reading_time += session.reading_time;
+        if session.characters_read > 0 && session.reading_time >= 10.0 {
+            self.speed_characters += session.characters_read;
+            self.speed_time += session.reading_time;
+        }
     }
 }
 
@@ -121,7 +127,7 @@ pub fn local_date(apple: f64) -> NaiveDate {
     chrono::Local
         .timestamp_millis_opt(millis)
         .earliest()
-        .unwrap()
+        .unwrap_or_else(|| chrono::Local::now())
         .date_naive()
 }
 
@@ -150,10 +156,11 @@ pub fn set_statistics_reset_time(minutes: i64) {
 pub fn load_checked(root: &Path) -> Result<Option<Sessions>, String> {
     crate::sync::storage::wait_for_writes();
     let path = root.join(STATISTICS_FILE);
-    if !path.exists() {
-        return Ok(None);
-    }
-    let bytes = fs::read(&path).map_err(|error| error.to_string())?;
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Failed to read {}: {error}", path.display())),
+    };
     if let Ok(sessions) = serde_json::from_slice::<Sessions>(&bytes) {
         return Ok(Some(sessions));
     }
@@ -177,12 +184,22 @@ pub fn load(root: &Path) -> Sessions {
     }
 }
 
-pub fn load_folder(app: &AppHandle, folder: &str) -> Sessions {
+pub fn load_folder_checked(app: &AppHandle, folder: &str) -> Result<Sessions, String> {
     let Some(root) = book_directory(app, folder).or_else(|| archived_book_directory(app, folder))
     else {
-        return HashMap::new();
+        return Ok(HashMap::new());
     };
-    load(&root)
+    Ok(load_checked(&root)?.unwrap_or_default())
+}
+
+pub fn load_folder(app: &AppHandle, folder: &str) -> Sessions {
+    match load_folder_checked(app, folder) {
+        Ok(sessions) => sessions,
+        Err(error) => {
+            eprintln!("{error}");
+            HashMap::new()
+        }
+    }
 }
 
 fn save(
@@ -209,7 +226,10 @@ fn save(
 
 pub fn delete(app: &AppHandle, ids: &[String], folder: &str) {
     let mut store = crate::sync::storage::shared();
-    let mut sessions = load_folder(app, folder);
+    let Ok(mut sessions) = load_folder_checked(app, folder) else {
+        eprintln!("Refusing to delete sessions for {folder}: unreadable statistics.json");
+        return;
+    };
     for id in ids {
         if sessions
             .get(id)
@@ -329,6 +349,10 @@ pub struct ReadingDay {
     pub date_key: String,
     pub characters_read: i64,
     pub reading_time: f64,
+    #[serde(default)]
+    pub speed_characters: i64,
+    #[serde(default)]
+    pub speed_time: f64,
 }
 
 #[derive(Serialize)]
@@ -361,20 +385,24 @@ fn book_statistics(
             date_key: date.format("%Y-%m-%d").to_string(),
             characters_read: total.characters_read,
             reading_time: total.reading_time,
+            speed_characters: total.speed_characters,
+            speed_time: total.speed_time,
         })
         .collect();
     if days.is_empty() {
         return None;
     }
+    let title = library::display_title(book);
+    let normalized_lang = crate::report::guess_book_language(&title, book.book_language.as_deref());
     Some(BookStatistics {
         id: book.id.clone(),
         folder: book.folder.clone(),
-        title: library::display_title(book),
+        title,
         cover: book.cover.is_some(),
         is_deleted,
-        book_language: book.book_language.clone(),
+        book_language: Some(normalized_lang.to_string()),
         origin: None,
-        media_kind: None,
+        media_kind: Some("book".to_string()),
         days,
     })
 }
@@ -414,14 +442,18 @@ pub fn save_reading_session(
     folder: String,
     session_id: String,
     session: ReadingSession,
-) -> Sessions {
+) -> Result<Sessions, String> {
     let mut store = crate::sync::storage::shared();
-    let mut sessions = load_folder(&app, &folder);
+    let mut sessions = load_folder_checked(&app, &folder).map_err(|error| {
+        let msg = format!("Refusing to overwrite unreadable statistics.json for {folder}: {error}");
+        eprintln!("{msg}");
+        msg
+    })?;
     if sessions
         .get(&session_id)
         .is_some_and(|change| change.value.is_none())
     {
-        return sessions;
+        return Ok(sessions);
     }
     if session.has_activity()
         && sessions
@@ -438,7 +470,7 @@ pub fn save_reading_session(
         );
         save(&mut store, &app, &sessions, &folder);
     }
-    sessions
+    Ok(sessions)
 }
 
 #[tauri::command]
@@ -448,11 +480,15 @@ pub fn edit_reading_session(
     id: String,
     characters_read: Option<i64>,
     reading_time: Option<f64>,
-) {
+) -> Result<(), String> {
     let mut store = crate::sync::storage::shared();
-    let mut sessions = load_folder(&app, &folder);
+    let mut sessions = load_folder_checked(&app, &folder).map_err(|error| {
+        let msg = format!("Refusing to edit unreadable statistics.json for {folder}: {error}");
+        eprintln!("{msg}");
+        msg
+    })?;
     let Some(Some(mut session)) = sessions.get(&id).map(|change| change.value.clone()) else {
-        return;
+        return Ok(());
     };
     if let Some(characters_read) = characters_read {
         session.characters_read = characters_read;
@@ -461,7 +497,7 @@ pub fn edit_reading_session(
         session.reading_time = reading_time;
     }
     if Some(&session) == sessions[&id].value.as_ref() {
-        return;
+        return Ok(());
     }
     sessions.insert(
         id,
@@ -471,6 +507,7 @@ pub fn edit_reading_session(
         },
     );
     save(&mut store, &app, &sessions, &folder);
+    Ok(())
 }
 
 #[tauri::command]

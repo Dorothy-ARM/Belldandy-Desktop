@@ -5,9 +5,11 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration as StdDuration, UNIX_EPOCH};
 
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone};
+use rusqlite::backup::Backup;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::library;
 use crate::statistics::{self, BookStatistics, ReadingDay};
@@ -19,9 +21,24 @@ struct FileStamp {
     modified_ns: u128,
     wal_len: u64,
     wal_modified_ns: u128,
+    journal_len: u64,
+    journal_modified_ns: u128,
 }
 
 impl FileStamp {
+    fn side_stamp(path: &Path, suffix: &str) -> (u64, u128) {
+        let mut side = path.as_os_str().to_os_string();
+        side.push(suffix);
+        let meta = fs::metadata(PathBuf::from(side)).ok();
+        let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let modified_ns = meta
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        (len, modified_ns)
+    }
+
     fn of(path: &Path) -> Option<Self> {
         let meta = fs::metadata(path).ok()?;
         let modified_ns = meta
@@ -30,81 +47,32 @@ impl FileStamp {
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let mut wal_os = path.as_os_str().to_os_string();
-        wal_os.push("-wal");
-        let wal_meta = fs::metadata(PathBuf::from(wal_os)).ok();
-        let wal_len = wal_meta.as_ref().map(|m| m.len()).unwrap_or(0);
-        let wal_modified_ns = wal_meta
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
+        let (wal_len, wal_modified_ns) = Self::side_stamp(path, "-wal");
+        let (journal_len, journal_modified_ns) = Self::side_stamp(path, "-journal");
         Some(Self {
             path: path.to_path_buf(),
             len: meta.len(),
             modified_ns,
             wal_len,
             wal_modified_ns,
+            journal_len,
+            journal_modified_ns,
         })
-    }
-}
-
-struct TempDbCopy {
-    dir: PathBuf,
-    db: PathBuf,
-}
-
-impl TempDbCopy {
-    fn copy_from(src: &Path) -> Option<Self> {
-        if !src.is_file() {
-            return None;
-        }
-        let dir = std::env::temp_dir().join(format!("belldandy-report-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).ok()?;
-        let name = src.file_name()?.to_string_lossy().into_owned();
-        let db = dir.join(&name);
-        if fs::copy(src, &db).is_err() {
-            let _ = fs::remove_dir_all(&dir);
-            return None;
-        }
-        for suffix in ["-wal", "-shm"] {
-            let mut side = src.as_os_str().to_os_string();
-            side.push(suffix);
-            let side_path = PathBuf::from(side);
-            if side_path.is_file()
-                && fs::copy(&side_path, dir.join(format!("{name}{suffix}"))).is_err()
-            {
-                let _ = fs::remove_dir_all(&dir);
-                return None;
-            }
-        }
-        Some(Self { dir, db })
-    }
-
-    fn open_ro(&self) -> Option<Connection> {
-        Connection::open_with_flags(&self.db, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()
-    }
-}
-
-impl Drop for TempDbCopy {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
 enum SnapshotConn {
     Direct(Connection),
-    // Declare `conn` BEFORE `_guard` so Rust closes the SQLite file handle BEFORE
-    // TempDbCopy::drop removes the temp directory on Windows!
-    TempCopy { conn: Connection, _guard: TempDbCopy },
+    MemoryBackup(Connection),
 }
 
 impl SnapshotConn {
-    /// Open a consistent read-only snapshot of a SQLite database without blocking forever:
-    /// first try a direct read-only snapshot transaction with a short 150ms busy timeout
-    /// (zero file/memory copy when the database is idle or in WAL mode). If the source
-    /// process (e.g. running Anki Desktop) holds an incompatible lock, immediately fall
-    /// back to a temporary read-only copy.
+    /// Open a transactionally consistent read-only snapshot of a SQLite database:
+    /// 1) Try a direct read-only snapshot transaction with a short 150ms busy timeout (zero copy
+    ///    when the database is idle or in WAL mode).
+    /// 2) If locked by an active writer (e.g. Anki Desktop or Fushi), use SQLite's Online Backup
+    ///    API into an in-memory database (atomic across both WAL and rollback journal modes, with
+    ///    bounded retries and zero temporary files on disk).
     fn open(src: &Path) -> Option<Self> {
         if !src.is_file() {
             return None;
@@ -115,21 +83,65 @@ impl SnapshotConn {
         ) {
             let _ = conn.busy_timeout(StdDuration::from_millis(150));
             let _ = conn.pragma_update(None, "query_only", true);
-            // Probe readability with an immediate shared read lock; if Anki holds a lock, fail fast.
-            if conn.execute_batch("BEGIN DEFERRED; SELECT 1 FROM sqlite_master LIMIT 1;").is_ok() {
+            if conn
+                .execute_batch("BEGIN DEFERRED; SELECT 1 FROM sqlite_master LIMIT 1;")
+                .is_ok()
+            {
                 return Some(Self::Direct(conn));
             }
         }
-        let guard = TempDbCopy::copy_from(src)?;
-        let conn = guard.open_ro()?;
-        let _ = conn.pragma_update(None, "query_only", true);
-        Some(Self::TempCopy { conn, _guard: guard })
+        let deadline = std::time::Instant::now() + StdDuration::from_secs(3);
+        for attempt in 0..3 {
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            if let Ok(src_conn) = Connection::open_with_flags(
+                src,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            ) {
+                let _ = src_conn.busy_timeout(StdDuration::from_millis(200));
+                if let Ok(mut mem_conn) = Connection::open_in_memory() {
+                    let backup_ok = Backup::new(&src_conn, &mut mem_conn)
+                        .map(|backup| {
+                            let mut busy_streak = 0u32;
+                            while std::time::Instant::now() < deadline {
+                                match backup.step(512) {
+                                    Ok(rusqlite::backup::StepResult::Done) => return true,
+                                    Ok(rusqlite::backup::StepResult::More) => {
+                                        busy_streak = 0;
+                                    }
+                                    Ok(
+                                        rusqlite::backup::StepResult::Busy
+                                        | rusqlite::backup::StepResult::Locked,
+                                    ) => {
+                                        busy_streak += 1;
+                                        if busy_streak >= 40 {
+                                            return false;
+                                        }
+                                        std::thread::sleep(StdDuration::from_millis(25));
+                                    }
+                                    Ok(_) | Err(_) => return false,
+                                }
+                            }
+                            false
+                        })
+                        .unwrap_or(false);
+                    if backup_ok {
+                        let _ = mem_conn.pragma_update(None, "query_only", true);
+                        return Some(Self::MemoryBackup(mem_conn));
+                    }
+                }
+            }
+            if attempt < 2 && std::time::Instant::now() < deadline {
+                std::thread::sleep(StdDuration::from_millis(80));
+            }
+        }
+        None
     }
 
     fn conn(&self) -> &Connection {
         match self {
-            Self::Direct(c) => c,
-            Self::TempCopy { conn, .. } => conn,
+            Self::Direct(c) | Self::MemoryBackup(c) => c,
         }
     }
 }
@@ -311,6 +323,7 @@ pub struct BookReportItem {
 pub struct LearningReport {
     pub language: String,
     pub day_start_hour: i32,
+    pub reset_minutes: i32,
     pub sources: ReportSources,
     pub summary: ReportSummary,
     pub weekly_time: Vec<WeeklyTimePoint>,
@@ -321,10 +334,19 @@ pub struct LearningReport {
     pub top_books: Vec<BookReportItem>,
 }
 
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportReportResult {
+    pub path: String,
+    pub opened: bool,
+}
+
 #[derive(Default, Clone)]
 struct DailyBucket {
     anki_sec: f64,
+    /// Total book/novel reading seconds (includes both text-only and audio-assisted reading).
     reading_sec: f64,
+    /// Informational subset of `reading_sec` for books with attached audiobooks (never added twice).
     audiobook_sec: f64,
     video_sec: f64,
     game_sec: f64,
@@ -343,18 +365,18 @@ fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
-fn ms_to_shifted_date(ms: i64, day_start_hour: i32) -> Option<NaiveDate> {
-    let dt = Local.timestamp_millis_opt(ms).earliest()?;
-    Some((dt - Duration::hours(i64::from(day_start_hour))).date_naive())
-}
-
 fn ms_to_shifted_date_minutes(ms: i64, reset_minutes: i64) -> Option<NaiveDate> {
     let dt = Local.timestamp_millis_opt(ms).earliest()?;
     Some((dt - Duration::minutes(reset_minutes)).date_naive())
 }
 
-fn today_shifted(day_start_hour: i32) -> NaiveDate {
-    (Local::now() - Duration::hours(i64::from(day_start_hour))).date_naive()
+fn today_shifted_minutes(reset_minutes: i64) -> NaiveDate {
+    (Local::now() - Duration::minutes(reset_minutes)).date_naive()
+}
+
+fn format_reset_time(reset_minutes: i32) -> String {
+    let clamped = reset_minutes.clamp(0, 1439);
+    format!("{:02}:{:02}", clamped / 60, clamped % 60)
 }
 
 fn classify_deck_language(deck_name: &str) -> Option<&'static str> {
@@ -472,21 +494,18 @@ fn looks_like_english_title(title: &str) -> bool {
     title.chars().any(|c| c.is_ascii_alphabetic())
 }
 
-fn guess_book_language(title: &str, metadata_lang: Option<&str>) -> &'static str {
+pub(crate) fn guess_book_language(title: &str, metadata_lang: Option<&str>) -> &'static str {
     if let Some(lang) = metadata_lang.map(str::trim).filter(|s| !s.is_empty()) {
-        let lower = lang.to_lowercase();
-        if lower == "en" || lower.starts_with("en-") || lower.starts_with("en_") {
-            return "en";
-        }
-        if lower == "ja"
-            || lower.starts_with("ja-")
-            || lower.starts_with("ja_")
-            || lower == "jp"
-            || lower == "jpn"
-        {
-            return "ja";
-        }
-        return "other";
+        let primary = lang
+            .split(['-', '_'])
+            .next()
+            .unwrap_or(lang)
+            .to_ascii_lowercase();
+        return match primary.as_str() {
+            "en" | "eng" => "en",
+            "ja" | "jp" | "jpn" => "ja",
+            _ => "other",
+        };
     }
     if has_cjk_or_kana(title) { "ja" } else { "en" }
 }
@@ -728,11 +747,10 @@ fn parse_fushi_snapshot(conn: &Connection) -> Option<FushiSnapshot> {
     // duplicates keep the active profile's language metadata and are never double-counted.
     raw_rows.sort_by_key(|r| (!active_profiles.contains(&r.7), r.3));
 
-    // Only deduplicate legacy rows against active-profile rows using an exact cross-profile
-    // migration signature (timestamped segments within 5s bucket + matching duration & chars,
-    // or matching date_key + media_key when start_at is absent). Never discard distinct events
-    // belonging to the same active profile!
-    let mut active_sigs: HashSet<(String, String, String, i64, i64, i64)> = HashSet::new();
+    // Deduplicate legacy rows against active-profile rows 1-for-1 using stable canonical work key
+    // + session signature (both timestamped rows within a 5s bucket and untimestamped rows matched
+    // by date_key + canonical_key + duration + chars). Distinct repeated active sessions are never dropped.
+    let mut active_sigs: HashMap<(String, String, String, i64, i64, i64), usize> = HashMap::new();
     let mut events: Vec<FushiEvent> = Vec::with_capacity(raw_rows.len());
     let mut deduped_rows = 0usize;
     let mut book_titles: HashSet<String> = HashSet::new();
@@ -742,16 +760,6 @@ fn parse_fushi_snapshot(conn: &Connection) -> Option<FushiSnapshot> {
 
     for (kind, media_key, title, start_at, date_key, dur_ms, chars, profile_id) in raw_rows {
         if tombstones.contains(&(profile_id, kind.clone(), media_key.clone())) {
-            continue;
-        }
-        let is_active_profile = active_profiles.contains(&profile_id);
-        let time_bucket = if start_at > 0 { start_at / 5_000 } else { -1 };
-        let sig_date = if start_at > 0 { String::new() } else { date_key.clone() };
-        let sig = (kind.clone(), title.clone(), sig_date, time_bucket, dur_ms, chars);
-        if is_active_profile {
-            active_sigs.insert(sig);
-        } else if start_at > 0 && active_sigs.contains(&sig) {
-            deduped_rows += 1;
             continue;
         }
         let normalized_kind: &'static str = match kind.as_str() {
@@ -782,6 +790,30 @@ fn parse_fushi_snapshot(conn: &Connection) -> Option<FushiSnapshot> {
         } else {
             media_key.clone()
         };
+        let is_active_profile = active_profiles.contains(&profile_id);
+        let time_bucket = if start_at > 0 { start_at / 5_000 } else { -1 };
+        let sig_date = if start_at > 0 {
+            String::new()
+        } else {
+            date_key.clone()
+        };
+        let sig = (
+            kind.clone(),
+            canonical_key.clone(),
+            sig_date,
+            time_bucket,
+            dur_ms,
+            chars,
+        );
+        if is_active_profile {
+            *active_sigs.entry(sig).or_insert(0) += 1;
+        } else if let Some(remaining) = active_sigs.get_mut(&sig)
+            && *remaining > 0
+        {
+            *remaining -= 1;
+            deduped_rows += 1;
+            continue;
+        }
         let lang = if normalized_kind == "game"
             && let Some((_, Some(g_lang))) = galgame_names.get(&media_key)
             && !g_lang.trim().is_empty()
@@ -1100,7 +1132,9 @@ pub fn load_fushi_statistics(
     // Group strictly by (media_kind, media_key, language) so Svelte keys are guaranteed unique
     // and games merge study_segments (chars) + galgame_sessions (duration) cleanly by game_id.
     type ItemKey = (&'static str, String, &'static str);
-    let mut grouped: HashMap<ItemKey, (String, BTreeMap<String, (f64, i64)>)> = HashMap::new();
+    // (reading_time, characters_read, speed_time, speed_characters)
+    let mut grouped: HashMap<ItemKey, (String, BTreeMap<String, (f64, i64, f64, i64)>)> =
+        HashMap::new();
 
     for ev in &snap.events {
         if ev.duration_sec <= 0.0 && ev.chars <= 0 {
@@ -1121,9 +1155,13 @@ pub fn load_fushi_statistics(
         if !ev.title.trim().is_empty() {
             entry.0 = ev.title.clone();
         }
-        let day_entry = entry.1.entry(date_key).or_insert((0.0, 0));
+        let day_entry = entry.1.entry(date_key).or_insert((0.0, 0, 0.0, 0));
         day_entry.0 += ev.duration_sec;
         day_entry.1 += ev.chars;
+        if matches!(ev.media_kind, "book" | "audiobook") && ev.chars > 0 && ev.duration_sec >= 10.0 {
+            day_entry.2 += ev.duration_sec;
+            day_entry.3 += ev.chars;
+        }
     }
 
     grouped
@@ -1131,11 +1169,15 @@ pub fn load_fushi_statistics(
         .map(|((kind, key, lang), (title, day_map))| {
             let days = day_map
                 .into_iter()
-                .filter(|(_, (sec, chars))| *sec > 0.0 || *chars > 0)
-                .map(|(date_key, (reading_time, characters_read))| ReadingDay {
-                    date_key,
-                    characters_read,
-                    reading_time,
+                .filter(|(_, (sec, chars, _, _))| *sec > 0.0 || *chars > 0)
+                .map(|(date_key, (reading_time, characters_read, speed_time, speed_characters))| {
+                    ReadingDay {
+                        date_key,
+                        characters_read,
+                        reading_time,
+                        speed_characters,
+                        speed_time,
+                    }
                 })
                 .collect();
             BookStatistics {
@@ -1154,11 +1196,65 @@ pub fn load_fushi_statistics(
         .collect()
 }
 
+#[derive(Default)]
+struct BookAccum {
+    title: String,
+    sec: f64,
+    chars: i64,
+    speed_sec: f64,
+    speed_chars: i64,
+    from_belldandy: bool,
+    from_fushi: bool,
+    has_audio: bool,
+    is_game: bool,
+}
+
+fn normalized_book_merge_key(title: &str) -> String {
+    title.nfc().collect::<String>().trim().to_lowercase()
+}
+
+#[derive(Clone, Copy)]
+struct SessionFingerprint {
+    started_at_ms: i64,
+    duration_sec: f64,
+    chars: i64,
+}
+
+/// One-to-one cross-source session dedup: returns `true` and consumes a matching Belldandy
+/// session when a Fushi event has the same (normalized_title, lang), start timestamp within ±2s,
+/// duration within ±1.5s, and identical character count.
+fn consume_cross_source_duplicate(
+    pool: &mut HashMap<(String, String), Vec<SessionFingerprint>>,
+    title_key: &str,
+    lang: &str,
+    start_at_ms: i64,
+    duration_sec: f64,
+    chars: i64,
+) -> bool {
+    if start_at_ms <= 0 {
+        return false;
+    }
+    let Some(list) = pool.get_mut(&(title_key.to_string(), lang.to_string())) else {
+        return false;
+    };
+    if let Some(pos) = list.iter().position(|fp| {
+        (fp.started_at_ms - start_at_ms).abs() <= 2_000
+            && (fp.duration_sec - duration_sec).abs() <= 1.5
+            && fp.chars == chars
+    }) {
+        list.swap_remove(pos);
+        return true;
+    }
+    false
+}
+
 #[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
 pub fn build_learning_report(
     app: AppHandle,
     language: Option<String>,
     day_start_hour: Option<i32>,
+    reset_minutes: Option<i32>,
     include_anki: Option<bool>,
     include_fushi: Option<bool>,
     anki_db_path: Option<String>,
@@ -1169,15 +1265,20 @@ pub fn build_learning_report(
         Some("en") => "en",
         _ => "all",
     };
-    let reset_hour = day_start_hour.unwrap_or(5).clamp(0, 12);
-    let reset_minutes = i64::from(reset_hour) * 60;
+    let reset_min = reset_minutes
+        .unwrap_or_else(|| day_start_hour.unwrap_or(5) * 60)
+        .clamp(0, 1439);
+    let reset_min_i64 = i64::from(reset_min);
     let use_anki = include_anki.unwrap_or(true);
     let use_fushi = include_fushi.unwrap_or(true);
 
     let mut daily: BTreeMap<NaiveDate, DailyBucket> = BTreeMap::new();
-    // (stable_key, lang, origin, media_kind) -> (title, sec, chars)
-    let mut book_totals: HashMap<(String, String, String, String), (String, f64, i64)> =
+    // Key books by stable source identity so distinct editions/works never collide.
+    // Unambiguous 1-to-1 Belldandy <-> Fushi pairs are merged cleanly after accumulation.
+    let mut belldandy_books: HashMap<(String, String), BookAccum> = HashMap::new();
+    let mut belldandy_sessions_pool: HashMap<(String, String), Vec<SessionFingerprint>> =
         HashMap::new();
+    let mut fushi_books: HashMap<(String, String, bool), BookAccum> = HashMap::new();
     let mut mining_source_map: HashMap<(String, String), (i64, i64)> = HashMap::new();
     let mut sources = ReportSources::default();
 
@@ -1197,14 +1298,21 @@ pub fn build_learning_report(
         if !matches_lang_filter(book_lang, lang_filter) {
             continue;
         }
-        let sessions = statistics::load(&path);
+        let sessions = match statistics::load_checked(&path) {
+            Ok(Some(sessions)) => sessions,
+            Ok(None) => continue,
+            Err(error) => {
+                eprintln!("Skipping unreadable statistics in report: {error}");
+                continue;
+            }
+        };
         if sessions.is_empty() {
             continue;
         }
         let has_audio = path.join("sasayaki_match.json").is_file()
             || path.join("sasayaki_playback.json").is_file();
-        let media_kind = if has_audio { "audiobook" } else { "book" };
-        let book_key = meta.folder.clone();
+        let stable_key: String = meta.folder.nfc().collect();
+        let title_key = normalized_book_merge_key(&title);
         let mut had_activity = false;
         for change in sessions.values() {
             let Some(session) = &change.value else {
@@ -1214,15 +1322,26 @@ pub fn build_learning_report(
                 continue;
             }
             had_activity = true;
+            if session.started_at > 0 {
+                belldandy_sessions_pool
+                    .entry((title_key.clone(), book_lang.to_string()))
+                    .or_default()
+                    .push(SessionFingerprint {
+                        started_at_ms: session.started_at,
+                        duration_sec: session.reading_time,
+                        chars: session.characters_read,
+                    });
+            }
             let date = statistics::StatisticsDay::date(
                 library::ms_to_apple(session.started_at),
-                reset_minutes,
+                reset_min_i64,
             );
             let bucket = daily.entry(date).or_default();
+            // Light novel reading and audiobook-assisted reading (听读) are unified in `reading_sec`.
+            // `audiobook_sec` records the audio-linked book subset without deducting from reading.
+            bucket.reading_sec += session.reading_time;
             if has_audio {
                 bucket.audiobook_sec += session.reading_time;
-            } else {
-                bucket.reading_sec += session.reading_time;
             }
             if session.characters_read > 0 {
                 bucket.chars += session.characters_read;
@@ -1231,16 +1350,20 @@ pub fn build_learning_report(
                     bucket.speed_sec += session.reading_time;
                 }
             }
-            let entry_book = book_totals
-                .entry((
-                    book_key.clone(),
-                    book_lang.to_string(),
-                    "Belldandy".to_string(),
-                    media_kind.to_string(),
-                ))
-                .or_insert_with(|| (title.clone(), 0.0, 0));
-            entry_book.1 += session.reading_time;
-            entry_book.2 += session.characters_read;
+            let entry_book = belldandy_books
+                .entry((stable_key.clone(), book_lang.to_string()))
+                .or_insert_with(|| BookAccum {
+                    title: title.clone(),
+                    ..Default::default()
+                });
+            entry_book.sec += session.reading_time;
+            entry_book.chars += session.characters_read;
+            if session.characters_read > 0 && session.reading_time >= 10.0 {
+                entry_book.speed_sec += session.reading_time;
+                entry_book.speed_chars += session.characters_read;
+            }
+            entry_book.from_belldandy = true;
+            entry_book.has_audio |= has_audio;
         }
         if had_activity {
             sources.belldandy_books += 1;
@@ -1266,17 +1389,33 @@ pub fn build_learning_report(
                 continue;
             }
             let date = if ev.start_at_ms > 0 {
-                ms_to_shifted_date(ev.start_at_ms, reset_hour)
+                ms_to_shifted_date_minutes(ev.start_at_ms, reset_min_i64)
             } else {
                 ev.fallback_date
             };
             let Some(date) = date else {
                 continue;
             };
-            let bucket = daily.entry(date).or_default();
             match ev.media_kind {
-                "book" => {
+                "book" | "audiobook" => {
+                    let title_key = normalized_book_merge_key(&ev.title);
+                    if consume_cross_source_duplicate(
+                        &mut belldandy_sessions_pool,
+                        &title_key,
+                        ev.language,
+                        ev.start_at_ms,
+                        ev.duration_sec,
+                        ev.chars,
+                    ) {
+                        sources.fushi_deduped_rows += 1;
+                        continue;
+                    }
+                    let bucket = daily.entry(date).or_default();
+                    let is_audio = ev.media_kind == "audiobook";
                     bucket.reading_sec += ev.duration_sec;
+                    if is_audio {
+                        bucket.audiobook_sec += ev.duration_sec;
+                    }
                     if ev.chars > 0 {
                         bucket.chars += ev.chars;
                         if ev.duration_sec >= 10.0 {
@@ -1284,59 +1423,102 @@ pub fn build_learning_report(
                             bucket.speed_sec += ev.duration_sec;
                         }
                     }
-                    let entry = book_totals
-                        .entry((
-                            ev.media_key.clone(),
-                            ev.language.to_string(),
-                            "Fushi".to_string(),
-                            "book".to_string(),
-                        ))
-                        .or_insert_with(|| (ev.title.clone(), 0.0, 0));
-                    entry.1 += ev.duration_sec;
-                    entry.2 += ev.chars;
-                }
-                "audiobook" => {
-                    bucket.audiobook_sec += ev.duration_sec;
-                    if ev.chars > 0 {
-                        bucket.chars += ev.chars;
-                        if ev.duration_sec >= 10.0 {
-                            bucket.speed_chars += ev.chars;
-                            bucket.speed_sec += ev.duration_sec;
-                        }
+                    let entry = fushi_books
+                        .entry((ev.media_key.clone(), ev.language.to_string(), false))
+                        .or_insert_with(|| BookAccum {
+                            title: ev.title.clone(),
+                            ..Default::default()
+                        });
+                    if !ev.title.trim().is_empty() {
+                        entry.title = ev.title.clone();
                     }
-                    let entry = book_totals
-                        .entry((
-                            ev.media_key.clone(),
-                            ev.language.to_string(),
-                            "Fushi".to_string(),
-                            "audiobook".to_string(),
-                        ))
-                        .or_insert_with(|| (ev.title.clone(), 0.0, 0));
-                    entry.1 += ev.duration_sec;
-                    entry.2 += ev.chars;
+                    entry.sec += ev.duration_sec;
+                    entry.chars += ev.chars;
+                    if ev.chars > 0 && ev.duration_sec >= 10.0 {
+                        entry.speed_sec += ev.duration_sec;
+                        entry.speed_chars += ev.chars;
+                    }
+                    entry.from_fushi = true;
+                    entry.has_audio |= is_audio;
                 }
                 "video" => {
+                    let bucket = daily.entry(date).or_default();
                     bucket.video_sec += ev.duration_sec;
                 }
                 "game" => {
+                    let bucket = daily.entry(date).or_default();
                     bucket.game_sec += ev.duration_sec;
                     if ev.chars > 0 {
                         bucket.chars += ev.chars;
                     }
-                    let entry = book_totals
-                        .entry((
-                            ev.media_key.clone(),
-                            ev.language.to_string(),
-                            "Fushi".to_string(),
-                            "game".to_string(),
-                        ))
-                        .or_insert_with(|| (ev.title.clone(), 0.0, 0));
-                    entry.1 += ev.duration_sec;
-                    entry.2 += ev.chars;
+                    let entry = fushi_books
+                        .entry((ev.media_key.clone(), ev.language.to_string(), true))
+                        .or_insert_with(|| BookAccum {
+                            title: ev.title.clone(),
+                            is_game: true,
+                            ..Default::default()
+                        });
+                    if !ev.title.trim().is_empty() {
+                        entry.title = ev.title.clone();
+                    }
+                    entry.sec += ev.duration_sec;
+                    entry.chars += ev.chars;
+                    entry.from_fushi = true;
                 }
                 _ => {}
             }
         }
+    }
+
+    // Merge Belldandy + Fushi top_books ONLY on unambiguous 1-to-1 (normalized_title, lang)
+    // book matches; keep distinct Fushi media_keys or ambiguous titles cleanly separate.
+    let mut belldandy_title_counts: HashMap<(String, String), usize> = HashMap::new();
+    for ((_, lang), acc) in &belldandy_books {
+        *belldandy_title_counts
+            .entry((normalized_book_merge_key(&acc.title), lang.clone()))
+            .or_insert(0) += 1;
+    }
+    let mut fushi_title_counts: HashMap<(String, String), usize> = HashMap::new();
+    for ((_, lang, is_game), acc) in &fushi_books {
+        if !is_game {
+            *fushi_title_counts
+                .entry((normalized_book_merge_key(&acc.title), lang.clone()))
+                .or_insert(0) += 1;
+        }
+    }
+    let mut book_totals: HashMap<(String, String, bool), BookAccum> = HashMap::new();
+    for ((stable_key, lang), acc) in belldandy_books {
+        let tkey = normalized_book_merge_key(&acc.title);
+        let unique_cross = belldandy_title_counts.get(&(tkey.clone(), lang.clone())) == Some(&1)
+            && fushi_title_counts.get(&(tkey.clone(), lang.clone())) == Some(&1);
+        let out_key = if unique_cross {
+            (format!("merged:{tkey}"), lang, false)
+        } else {
+            (format!("belldandy:{stable_key}"), lang, false)
+        };
+        book_totals.insert(out_key, acc);
+    }
+    for ((media_key, lang, is_game), acc) in fushi_books {
+        let tkey = normalized_book_merge_key(&acc.title);
+        let unique_cross = !is_game
+            && belldandy_title_counts.get(&(tkey.clone(), lang.clone())) == Some(&1)
+            && fushi_title_counts.get(&(tkey.clone(), lang.clone())) == Some(&1);
+        let out_key = if unique_cross {
+            (format!("merged:{tkey}"), lang, false)
+        } else {
+            (format!("fushi:{media_key}"), lang, is_game)
+        };
+        book_totals
+            .entry(out_key)
+            .and_modify(|existing| {
+                existing.sec += acc.sec;
+                existing.chars += acc.chars;
+                existing.speed_sec += acc.speed_sec;
+                existing.speed_chars += acc.speed_chars;
+                existing.from_fushi |= acc.from_fushi;
+                existing.has_audio |= acc.has_audio;
+            })
+            .or_insert(acc);
     }
 
     // 3. Anki collection.anki2 (cached in memory, SQLite Online Backup snapshot)
@@ -1359,7 +1541,7 @@ pub fn build_learning_report(
             if !matches_lang_filter(rev.lang, lang_filter) {
                 continue;
             }
-            let Some(date) = ms_to_shifted_date(rev.rev_ms, reset_hour) else {
+            let Some(date) = ms_to_shifted_date_minutes(rev.rev_ms, reset_min_i64) else {
                 continue;
             };
             daily.entry(date).or_default().anki_sec += rev.sec;
@@ -1368,7 +1550,7 @@ pub fn build_learning_report(
             if !matches_lang_filter(note.lang, lang_filter) {
                 continue;
             }
-            let Some(date) = ms_to_shifted_date(note.nid_ms, reset_hour) else {
+            let Some(date) = ms_to_shifted_date_minutes(note.nid_ms, reset_min_i64) else {
                 continue;
             };
             let bucket = daily.entry(date).or_default();
@@ -1393,8 +1575,8 @@ pub fn build_learning_report(
 
     Ok(assemble_report(
         lang_filter,
-        reset_hour,
-        today_shifted(reset_hour),
+        reset_min,
+        today_shifted_minutes(reset_min_i64),
         sources,
         &daily,
         &book_totals,
@@ -1407,11 +1589,11 @@ pub fn build_learning_report(
 #[allow(clippy::too_many_arguments)]
 fn assemble_report(
     lang_filter: &str,
-    day_start_hour: i32,
+    reset_minutes: i32,
     today: NaiveDate,
     sources: ReportSources,
     daily: &BTreeMap<NaiveDate, DailyBucket>,
-    book_totals: &HashMap<(String, String, String, String), (String, f64, i64)>,
+    book_totals: &HashMap<(String, String, bool), BookAccum>,
     mining_source_map: &HashMap<(String, String), (i64, i64)>,
     total_mined: i64,
     studied_mined: i64,
@@ -1442,7 +1624,7 @@ fn assemble_report(
     for b in daily.values() {
         anki_sec += b.anki_sec;
         reading_sec += b.reading_sec;
-        audiobook_sec += b.audiobook_sec;
+        audiobook_sec += b.audiobook_sec.min(b.reading_sec);
         video_sec += b.video_sec;
         game_sec += b.game_sec;
         total_chars += b.chars;
@@ -1462,7 +1644,7 @@ fn assemble_report(
         let cutoff = (window_end - Duration::days(27)).max(start);
         recent4w_days = (window_end - cutoff).num_days().max(0) as usize + 1;
         for (_, b) in daily.range(cutoff..=window_end) {
-            recent4w_sec += b.anki_sec + b.reading_sec + b.audiobook_sec + b.video_sec + b.game_sec;
+            recent4w_sec += b.anki_sec + b.reading_sec + b.video_sec + b.game_sec;
             recent4w_mined += b.mined_ja + b.mined_en;
         }
 
@@ -1490,7 +1672,7 @@ fn assemble_report(
             for (_, b) in daily.range(wk_start..=wk_end) {
                 w_anki += b.anki_sec;
                 w_read += b.reading_sec;
-                w_audio += b.audiobook_sec;
+                w_audio += b.audiobook_sec.min(b.reading_sec);
                 w_video += b.video_sec;
                 w_game += b.game_sec;
                 w_chars += b.speed_chars;
@@ -1502,17 +1684,18 @@ fn assemble_report(
             let d_f = span_days as f64;
             let m_anki = w_anki / 60.0 / d_f;
             let m_read = w_read / 60.0 / d_f;
-            let m_audio = w_audio / 60.0 / d_f;
+            let m_audio = (w_audio / 60.0 / d_f).min(m_read);
             let m_video = w_video / 60.0 / d_f;
             let m_game = w_game / 60.0 / d_f;
-            let m_total = m_anki + m_read + m_audio + m_video + m_game;
+            let m_total = m_anki + m_read + m_video + m_game;
 
+            let r_read = round1(m_read);
             weekly_time.push(WeeklyTimePoint {
                 week_start: wk_start.format("%Y-%m-%d").to_string(),
                 days: span_days,
                 anki: round1(m_anki),
-                reading: round1(m_read),
-                audiobook: round1(m_audio),
+                reading: r_read,
+                audiobook: round1(m_audio).min(r_read),
                 video: round1(m_video),
                 game: round1(m_game),
                 total: round1(m_total),
@@ -1523,14 +1706,15 @@ fn assemble_report(
             cum_audio += w_audio / 3600.0;
             cum_video += w_video / 3600.0;
             cum_game += w_game / 3600.0;
+            let c_read = round2(cum_read);
             cumulative_time.push(CumulativeTimePoint {
                 date: wk_end.format("%Y-%m-%d").to_string(),
                 anki: round2(cum_anki),
-                reading: round2(cum_read),
-                audiobook: round2(cum_audio),
+                reading: c_read,
+                audiobook: round2(cum_audio).min(c_read),
                 video: round2(cum_video),
                 game: round2(cum_game),
-                total: round2(cum_anki + cum_read + cum_audio + cum_video + cum_game),
+                total: round2(cum_anki + cum_read + cum_video + cum_game),
             });
 
             weekly_mining.push(WeeklyMiningPoint {
@@ -1555,9 +1739,13 @@ fn assemble_report(
         }
     }
 
-    let total_sec = anki_sec + reading_sec + audiobook_sec + video_sec + game_sec;
+    let total_sec = anki_sec + reading_sec + video_sec + game_sec;
+    // Prefer complete 7-day weeks for Peak Week so a single-day partial first/last week
+    // does not distort the peak; fall back to all weeks if no full week exists yet.
+    let has_full_week = weekly_time.iter().any(|p| p.days >= 7);
     let peak_week_avg_min = weekly_time
         .iter()
+        .filter(|p| !has_full_week || p.days >= 7)
         .map(|p| p.total)
         .fold(0.0_f64, f64::max);
 
@@ -1580,24 +1768,36 @@ fn assemble_report(
 
     let mut top_books: Vec<BookReportItem> = book_totals
         .iter()
-        .filter(|(_, (_, sec, chars))| *sec >= 60.0 || *chars >= 500)
-        .map(|((_, lang, origin, kind), (title, sec, chars))| {
-            let sec = *sec;
-            let chars = *chars;
-            let hours = sec / 3600.0;
-            let speed_cph = if hours > 0.05 && chars > 0 {
-                (chars as f64 / hours).round()
+        .filter(|(_, acc)| acc.sec >= 60.0 || acc.chars >= 500)
+        .map(|((_, lang, _), acc)| {
+            let hours = acc.sec / 3600.0;
+            // Keep per-book speed aligned with the trend reading speed rule (valid book sessions >= 10s).
+            let speed_cph = if !acc.is_game && acc.speed_sec >= 60.0 && acc.speed_chars > 0 {
+                (acc.speed_chars as f64 / (acc.speed_sec / 3600.0)).round()
             } else {
                 0.0
             };
+            let origin = match (acc.from_belldandy, acc.from_fushi) {
+                (true, true) => "Belldandy + Fushi",
+                (true, false) => "Belldandy",
+                (false, true) => "Fushi",
+                (false, false) => "Belldandy",
+            };
+            let media_kind = if acc.is_game {
+                "game"
+            } else if acc.has_audio {
+                "audiobook"
+            } else {
+                "book"
+            };
             BookReportItem {
-                title: title.clone(),
+                title: acc.title.clone(),
                 language: lang.clone(),
                 hours: round2(hours),
-                chars,
+                chars: acc.chars,
                 speed_cph,
-                origin: origin.clone(),
-                media_kind: kind.clone(),
+                origin: origin.to_string(),
+                media_kind: media_kind.to_string(),
             }
         })
         .collect();
@@ -1652,7 +1852,8 @@ fn assemble_report(
 
     LearningReport {
         language: lang_filter.to_string(),
-        day_start_hour,
+        day_start_hour: reset_minutes / 60,
+        reset_minutes,
         sources,
         summary,
         weekly_time,
@@ -1669,7 +1870,7 @@ pub fn export_learning_report_html(
     report: LearningReport,
     output_path: String,
     open_after: Option<bool>,
-) -> Result<String, String> {
+) -> Result<ExportReportResult, String> {
     let mut sanitized = report.clone();
     sanitized.sources.anki_db_path = None;
     sanitized.sources.fushi_db_path = None;
@@ -1681,6 +1882,13 @@ pub fn export_learning_report_html(
         "en" => "英语",
         _ => "双语（日/英）",
     };
+    let reset_label = format_reset_time(report.reset_minutes);
+    let last_week_note = report
+        .weekly_time
+        .last()
+        .filter(|w| w.days < 7)
+        .map(|w| format!("（末周 {} 天）", w.days))
+        .unwrap_or_default();
     let html = format!(
         r##"<!DOCTYPE html>
 <html lang="zh-CN">
@@ -1695,11 +1903,15 @@ pub fn export_learning_report_html(
   .wrap {{ max-width:980px; margin:0 auto; }}
   h1 {{ font-size:24px; margin:0 0 6px; font-weight:700; }}
   h2 {{ font-size:17px; margin:32px 0 10px; font-weight:700; }}
-  .meta {{ color:var(--muted); font-size:13px; margin:0 0 14px; }}
-  .kpis {{ display:flex; flex-wrap:wrap; gap:18px; margin:12px 0 16px; font-size:14px; font-weight:600; }}
+  .meta {{ color:var(--muted); font-size:13px; margin:0 0 8px; }}
+  .kpis {{ display:flex; flex-wrap:wrap; gap:14px 18px; margin:12px 0 16px; font-size:14px; font-weight:600; }}
   .kpis span b {{ color:#111827; }}
-  .legend {{ display:flex; flex-wrap:wrap; gap:14px; align-items:center; font-size:13px; margin:10px 0 14px; color:#374151; }}
-  .legend i {{ display:inline-block; width:11px; height:11px; border-radius:2px; margin-right:5px; vertical-align:-1px; }}
+  .legend {{ display:flex; flex-wrap:wrap; gap:10px 14px; align-items:center; font-size:13px; margin:10px 0 14px; color:#374151; }}
+  .legend button {{ display:inline-flex; align-items:center; gap:5px; padding:3px 6px; border:1px solid transparent; border-radius:6px; background:transparent; color:inherit; font:inherit; cursor:pointer; }}
+  .legend button:hover {{ background:#f3f4f6; }}
+  .legend button[aria-pressed="false"] {{ opacity:.45; text-decoration:line-through; }}
+  .legend i {{ display:inline-block; width:11px; height:11px; border-radius:2px; }}
+  .split-toggle {{ margin-left:auto; display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--muted); cursor:pointer; }}
   .chart-box {{ position:relative; border:1px solid var(--border); border-radius:10px; padding:12px; background:#fff; }}
   svg {{ width:100%; height:auto; display:block; overflow:visible; }}
   .tooltip {{ position:fixed; pointer-events:none; background:rgba(17,24,39,.94); color:#fff; padding:8px 10px; border-radius:8px; font-size:12px; line-height:1.5; z-index:99; display:none; box-shadow:0 8px 24px rgba(0,0,0,.22); }}
@@ -1714,7 +1926,8 @@ pub fn export_learning_report_html(
 <body>
 <div class="wrap">
   <h1>Belldandy {title_lang}学习时间趋势</h1>
-  <p class="meta">{start} — {end} · 共 {days} 天 · 日切点 {hour:02}:00 · 每周日均分钟与累计学习小时</p>
+  <p class="meta">{start} — {end} · 共 {days} 天 · 日切点 {reset_label} · 每周日均分钟{last_week_note}与累计学习小时</p>
+  <p class="meta">读轻小说与有声书听读默认合并计入阅读（不重复累计），可点击图例开关类别或勾选按绑定音频书籍拆看。</p>
   <div class="kpis" id="time-kpis"></div>
   <div class="legend" id="time-legend"></div>
   <h2>每周日均时间</h2>
@@ -1735,28 +1948,55 @@ pub fn export_learning_report_html(
 <script>
 const R = {json_data};
 const tip = document.getElementById('tip');
-const showTip = (e, html) => {{ tip.innerHTML = html; tip.style.display = 'block'; tip.style.left = Math.min(window.innerWidth - 260, e.clientX + 14) + 'px'; tip.style.top = Math.max(10, e.clientY - 24) + 'px'; }};
+const showTip = (e, html) => {{
+  tip.innerHTML = html;
+  tip.style.display = 'block';
+  const rect = tip.getBoundingClientRect();
+  const x = Math.max(10, Math.min(window.innerWidth - rect.width - 12, e.clientX + 14));
+  const y = Math.max(10, Math.min(window.innerHeight - rect.height - 12, e.clientY - 24));
+  tip.style.left = x + 'px';
+  tip.style.top = y + 'px';
+}};
 const hideTip = () => {{ tip.style.display = 'none'; }};
 const S = R.summary;
+const readingLabel = R.language === 'en' ? '英文阅读（含听读）' : '读轻小说（含听读）';
 document.getElementById('time-kpis').innerHTML = `
   <span>全期日均 <b>${{S.dailyAvgMin}} 分钟</b></span>
   <span>最近 4 周 <b>${{S.recent4wAvgMin}} 分钟/天</b></span>
   <span>峰值周 <b>${{S.peakWeekAvgMin}} 分钟/天</b></span>
   <span>总累计 <b>${{S.totalHours}} 小时</b></span>
   <span>背单词 <b>${{S.ankiHours}} h</b></span>
-  <span>读小说 <b>${{S.readingHours}} h</b></span>
-  <span>听有声书 <b>${{S.audiobookHours}} h</b></span>
-  <span>看番 <b>${{S.videoHours}} h</b></span>
-  <span>Galgame <b>${{S.gameHours}} h</b></span>
+  <span>${{readingLabel}} <b>${{S.readingHours}} h</b>${{S.audiobookHours > 0 ? ` <small style="color:#6b7280;font-weight:400">(其中绑定音频书籍 ${{S.audiobookHours}} h)</small>` : ''}}</span>
+  ${{S.videoHours > 0 ? `<span>看番 <b>${{S.videoHours}} h</b></span>` : ''}}
+  ${{S.gameHours > 0 ? `<span>Galgame <b>${{S.gameHours}} h</b></span>` : ''}}
 `;
-const seriesDefs = [
-  {{ key:'anki', label:'背单词', color:'#4da3ff' }},
-  {{ key:'video', label:'看番', color:'#f59e56' }},
-  {{ key:'reading', label:'读轻小说', color:'#76d18a' }},
-  {{ key:'audiobook', label:'听有声书', color:'#b088f9' }},
-  {{ key:'game', label:'Galgame', color:'#f472b6' }},
-];
-document.getElementById('time-legend').innerHTML = seriesDefs.map(s => `<span><i style="background:${{s.color}}"></i>${{s.label}}</span>`).join('') + '<span><i style="background:#111827;height:2px;vertical-align:3px"></i>总计</span>';
+let splitAudiobook = false;
+const activeKeys = new Set(['anki', 'video', 'reading', 'readingOnly', 'audiobook', 'game']);
+function getSeriesDefs() {{
+  if (splitAudiobook) {{
+    return [
+      {{ key:'anki', label:'背单词', color:'#4da3ff' }},
+      {{ key:'video', label:'看番', color:'#f59e56' }},
+      {{ key:'readingOnly', label: R.language === 'en' ? '无音频英文书' : '无音频轻小说', color:'#76d18a' }},
+      {{ key:'audiobook', label: R.language === 'en' ? '绑定音频英文书' : '绑定音频轻小说', color:'#b088f9' }},
+      {{ key:'game', label:'Galgame', color:'#f472b6' }},
+    ];
+  }}
+  return [
+    {{ key:'anki', label:'背单词', color:'#4da3ff' }},
+    {{ key:'video', label:'看番', color:'#f59e56' }},
+    {{ key:'reading', label: readingLabel, color:'#76d18a' }},
+    {{ key:'game', label:'Galgame', color:'#f472b6' }},
+  ];
+}}
+function enrichRows(rows, decimals) {{
+  const factor = Math.pow(10, decimals);
+  const r = v => Math.round(v * factor) / factor;
+  return rows.map(row => {{
+    const readingOnly = r(Math.max(0, (row.reading || 0) - (row.audiobook || 0)));
+    return {{ ...row, readingOnly }};
+  }});
+}}
 document.getElementById('mine-kpis').innerHTML = `
   <span>累计挖掘 <b>${{S.totalMined.toLocaleString()}} 条</b></span>
   <span>已学 <b>${{S.studiedMined.toLocaleString()}} 条</b></span>
@@ -1773,12 +2013,18 @@ function smoothPath(pts) {{
   }}
   return d;
 }}
-function renderStacked(svgId, rows, keys, unit, xKey) {{
+function renderStacked(svgId, rawRows, keys, unit, xKey, decimals) {{
   const svg = document.getElementById(svgId);
-  if (!rows.length) {{ svg.innerHTML = '<text x="460" y="130" text-anchor="middle" fill="#9ca3af" font-size="13">暂无数据</text>'; return; }}
+  if (!rawRows.length) {{ svg.innerHTML = '<text x="460" y="130" text-anchor="middle" fill="#9ca3af" font-size="13">暂无数据</text>'; return; }}
+  const factor = Math.pow(10, decimals);
+  const rNum = v => Math.round(v * factor) / factor;
+  const rows = rawRows.map(row => {{
+    const total = rNum(keys.reduce((acc, k) => acc + (row[k.key] || 0), 0));
+    return {{ ...row, _total: total }};
+  }});
   const W=920, H=svg.viewBox.baseVal.height, ml=52, mr=22, mt=16, mb=34;
   const cw=W-ml-mr, ch=H-mt-mb;
-  const maxY = Math.max(1, ...rows.map(r => r.total)) * 1.12;
+  const maxY = Math.max(1, ...rows.map(r => r._total)) * 1.12;
   const xAt = i => rows.length === 1 ? ml + cw/2 : ml + (i / (rows.length - 1)) * cw;
   const yAt = v => mt + ch - (v / maxY) * ch;
   let out = '';
@@ -1802,13 +2048,16 @@ function renderStacked(svgId, rows, keys, unit, xKey) {{
   }} else {{
     for (const s of keys) {{
       const top = rows.map((r, i) => prevTop[i] + (r[s.key] || 0));
-      const upper = top.map((v, i) => [xAt(i), yAt(v)]);
-      const lower = prevTop.map((v, i) => [xAt(i), yAt(v)]).reverse();
-      const d = smoothPath(upper) + ` L${{lower[0][0].toFixed(1)}},${{lower[0][1].toFixed(1)}} ` + smoothPath(lower).replace(/^M[^ ]+/, '') + ' Z';
-      out += `<path d="${{d}}" fill="${{s.color}}" fill-opacity="0.72"/>`;
+      const hasAny = top.some((v, i) => v > prevTop[i]);
+      if (hasAny) {{
+        const upper = top.map((v, i) => [xAt(i), yAt(v)]);
+        const lower = prevTop.map((v, i) => [xAt(i), yAt(v)]).reverse();
+        const d = smoothPath(upper) + ` L${{lower[0][0].toFixed(1)}},${{lower[0][1].toFixed(1)}} ` + smoothPath(lower).replace(/^M[^ ]+/, '') + ' Z';
+        out += `<path d="${{d}}" fill="${{s.color}}" fill-opacity="0.72"/>`;
+      }}
       prevTop = top;
     }}
-    const totalPts = rows.map((r, i) => [xAt(i), yAt(r.total)]);
+    const totalPts = rows.map((r, i) => [xAt(i), yAt(r._total)]);
     out += `<path d="${{smoothPath(totalPts)}}" fill="none" stroke="#111827" stroke-width="1.8"/>`;
   }}
   const step = Math.max(1, Math.ceil(rows.length / 8));
@@ -1826,15 +2075,35 @@ function renderStacked(svgId, rows, keys, unit, xKey) {{
   svg.querySelectorAll('rect[data-i]').forEach(rect => {{
     rect.addEventListener('mousemove', e => {{
       const r = rows[Number(rect.dataset.i)];
+      const daysTag = r.days && r.days < 7 ? `（${{r.days}} 天）` : '';
       const lines = keys.filter(k => r[k.key] > 0).map(k => `${{k.label}}: <b>${{r[k.key]}} ${{unit}}</b>`).join('<br>');
-      showTip(e, `<b>${{r[xKey]}}</b><br>${{lines}}<br>总计: <b>${{r.total}} ${{unit}}</b>`);
+      showTip(e, `<b>${{r[xKey]}}${{daysTag}}</b><br>${{lines}}<br>总计: <b>${{r._total}} ${{unit}}</b>`);
     }});
     rect.addEventListener('mouseleave', hideTip);
   }});
 }}
-renderStacked('weekly-time-svg', R.weeklyTime, seriesDefs, '分钟/天', 'weekStart');
-renderStacked('cum-time-svg', R.cumulativeTime, seriesDefs, '小时', 'date');
-renderStacked('mining-svg', R.weeklyMining, [{{key:'ja',label:'日语 Lapis',color:'#4da3ff'}},{{key:'en',label:'英语 Mining',color:'#76d18a'}}], '条/天', 'weekStart');
+function redrawTimeCharts() {{
+  const allDefs = getSeriesDefs();
+  const visibleDefs = allDefs.filter(s => activeKeys.has(s.key));
+  const legendEl = document.getElementById('time-legend');
+  legendEl.innerHTML = allDefs.map(s => `<button type="button" data-k="${{s.key}}" aria-pressed="${{activeKeys.has(s.key)}}"><i style="background:${{s.color}}"></i>${{s.label}}</button>`).join('')
+    + '<span><i style="background:#111827;height:2px;vertical-align:3px"></i> 总计</span>'
+    + (S.audiobookHours > 0 ? `<label class="split-toggle"><input type="checkbox" id="split-audio" ${{splitAudiobook ? 'checked' : ''}}>按音频书籍拆看</label>` : '');
+  legendEl.querySelectorAll('button[data-k]').forEach(btn => {{
+    btn.addEventListener('click', () => {{
+      const k = btn.dataset.k;
+      if (activeKeys.has(k) && visibleDefs.length <= 1) return;
+      if (activeKeys.has(k)) activeKeys.delete(k); else activeKeys.add(k);
+      redrawTimeCharts();
+    }});
+  }});
+  const chk = document.getElementById('split-audio');
+  if (chk) chk.addEventListener('change', () => {{ splitAudiobook = chk.checked; redrawTimeCharts(); }});
+  renderStacked('weekly-time-svg', enrichRows(R.weeklyTime, 1), visibleDefs, '分钟/天', 'weekStart', 1);
+  renderStacked('cum-time-svg', enrichRows(R.cumulativeTime, 2), visibleDefs, '小时', 'date', 2);
+}}
+redrawTimeCharts();
+renderStacked('mining-svg', R.weeklyMining, [{{key:'ja',label:'日语 Lapis',color:'#4da3ff'}},{{key:'en',label:'英语 Mining',color:'#76d18a'}}], '条/天', 'weekStart', 1);
 (function renderSpeed() {{
   const svg = document.getElementById('speed-svg');
   const rows = R.readingSpeed;
@@ -1875,17 +2144,21 @@ document.getElementById('books-tbody').innerHTML = R.topBooks.map(b => `
         start = report.summary.start_date,
         end = report.summary.end_date,
         days = report.summary.total_days,
-        hour = report.day_start_hour,
     );
     let path = PathBuf::from(&output_path);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     fs::write(&path, html).map_err(|e| e.to_string())?;
-    if open_after.unwrap_or(true) {
-        let _ = open::that(&path);
-    }
-    Ok(output_path)
+    let opened = if open_after.unwrap_or(true) {
+        open::that(&path).is_ok()
+    } else {
+        false
+    };
+    Ok(ExportReportResult {
+        path: output_path,
+        opened,
+    })
 }
 
 #[cfg(test)]
@@ -1908,9 +2181,12 @@ mod tests {
     #[test]
     fn fushi_language_respects_explicit_profile_over_cjk_title() {
         let mut profile_langs = HashMap::new();
-        profile_langs.insert(2, "en".to_string());
+        profile_langs.insert(2, "eng".to_string());
         profile_langs.insert(4, "ja".to_string());
         let book_profiles = HashMap::new();
+        assert_eq!(guess_book_language("Test", Some("eng")), "en");
+        assert_eq!(guess_book_language("Test", Some("jpn")), "ja");
+        assert_eq!(guess_book_language("中文", Some("zh-CN")), "other");
         // Chinese-titled item under English profile stays English!
         assert_eq!(
             classify_fushi_language("英文播客精选", "pod-1", "video", 2, &profile_langs, &book_profiles),
@@ -1929,7 +2205,71 @@ mod tests {
     }
 
     #[test]
-    fn report_aggregation_computes_weekly_and_cumulative_totals() {
+    fn cross_source_session_dedup_is_one_to_one() {
+        let mut pool: HashMap<(String, String), Vec<SessionFingerprint>> = HashMap::new();
+        pool.entry(("my novel".to_string(), "ja".to_string()))
+            .or_default()
+            .push(SessionFingerprint {
+                started_at_ms: 1_765_000_000_000,
+                duration_sec: 600.0,
+                chars: 3000,
+            });
+        // First matching Fushi event consumes the duplicate
+        assert!(consume_cross_source_duplicate(
+            &mut pool,
+            "my novel",
+            "ja",
+            1_765_000_001_000,
+            600.5,
+            3000,
+        ));
+        // Second identical event is NOT consumed (strict 1-to-1)
+        assert!(!consume_cross_source_duplicate(
+            &mut pool,
+            "my novel",
+            "ja",
+            1_765_000_001_000,
+            600.5,
+            3000,
+        ));
+        assert_eq!(format_reset_time(930), "15:30");
+        assert_eq!(format_reset_time(1439), "23:59");
+    }
+
+    #[test]
+    fn snapshot_conn_bounds_wait_under_exclusive_lock() {
+        let dir = std::env::temp_dir().join(format!("belldandy-sqllock-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("locked.db");
+        let writer = Connection::open(&db).unwrap();
+        writer
+            .execute_batch("CREATE TABLE t (x INT); INSERT INTO t VALUES (1);")
+            .unwrap();
+        writer.execute_batch("BEGIN EXCLUSIVE; INSERT INTO t VALUES (2);").unwrap();
+
+        let started = std::time::Instant::now();
+        let snap = SnapshotConn::open(&db);
+        let elapsed = started.elapsed();
+        assert!(snap.is_none(), "exclusively locked DB should return None without hanging");
+        assert!(
+            elapsed < StdDuration::from_secs(6),
+            "SnapshotConn::open took too long under lock: {elapsed:?}"
+        );
+
+        writer.execute_batch("COMMIT;").unwrap();
+        drop(writer);
+        let snap = SnapshotConn::open(&db).expect("unlocked DB should open cleanly");
+        let count: i64 = snap
+            .conn()
+            .query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
+        drop(snap);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn report_unifies_novel_and_audiobook_without_double_counting() {
         let mut daily = BTreeMap::new();
         let d1 = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap(); // Monday
         let d2 = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
@@ -1938,6 +2278,7 @@ mod tests {
             DailyBucket {
                 anki_sec: 3600.0,
                 reading_sec: 1800.0,
+                audiobook_sec: 0.0,
                 chars: 6000,
                 speed_chars: 6000,
                 speed_sec: 1800.0,
@@ -1949,6 +2290,8 @@ mod tests {
             d2,
             DailyBucket {
                 anki_sec: 1800.0,
+                // Audio-assisted reading counts toward unified `reading_sec` AND subset `audiobook_sec`
+                reading_sec: 3600.0,
                 audiobook_sec: 3600.0,
                 mined_ja: 10,
                 ..Default::default()
@@ -1956,7 +2299,7 @@ mod tests {
         );
         let report = assemble_report(
             "ja",
-            5,
+            270, // 04:30
             d2,
             ReportSources {
                 belldandy_books: 1,
@@ -1972,27 +2315,60 @@ mod tests {
             30,
             15,
         );
+        assert_eq!(report.reset_minutes, 270);
         assert_eq!(report.summary.total_days, 2);
         assert_eq!(report.summary.anki_hours, 1.5);
-        assert_eq!(report.summary.reading_hours, 0.5);
+        assert_eq!(report.summary.reading_hours, 1.5);
         assert_eq!(report.summary.audiobook_hours, 1.0);
         assert_eq!(report.summary.total_hours, 3.0);
         assert_eq!(report.summary.daily_avg_min, 90.0);
         assert_eq!(report.summary.avg_speed_cph, 12000.0);
         assert_eq!(report.weekly_time.len(), 1);
+        assert_eq!(report.weekly_time[0].reading, 45.0);
+        assert_eq!(report.weekly_time[0].audiobook, 30.0);
+        assert_eq!(report.weekly_time[0].total, 90.0);
         assert_eq!(report.cumulative_time[0].total, 3.0);
 
         let out = std::env::temp_dir().join(format!(
             "belldandy-report-test-{}.html",
             uuid::Uuid::new_v4()
         ));
-        export_learning_report_html(report, out.to_string_lossy().into_owned(), Some(false))
-            .unwrap();
+        let exported =
+            export_learning_report_html(report, out.to_string_lossy().into_owned(), Some(false))
+                .unwrap();
+        assert!(!exported.opened);
         let html = fs::read_to_string(&out).unwrap();
         let _ = fs::remove_file(&out);
         assert!(!html.contains("collection.anki2"));
         assert!(!html.contains("fushi.db"));
         assert!(html.contains("Belldandy 日语学习时间趋势"));
+        assert!(html.contains("04:30"));
+        assert!(html.contains("末周 2 天"));
+    }
+
+    #[test]
+    fn fushi_dedup_handles_untimestamped_and_renamed_legacy_rows_by_key() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE profiles(id INTEGER PRIMARY KEY);
+             INSERT INTO profiles VALUES (4);
+             CREATE TABLE language_profiles(language_tag TEXT, profile_id INTEGER);
+             INSERT INTO language_profiles VALUES ('ja', 4);
+             CREATE TABLE book_profiles(book_key TEXT, profile_id INTEGER);
+             CREATE TABLE audiobooks(book_key TEXT);
+             CREATE TABLE study_segment_tombstones(profile_id INTEGER, media_kind TEXT, media_key TEXT);
+             CREATE TABLE galgames(id TEXT, name TEXT, custom_data_json TEXT, language TEXT);
+             CREATE TABLE study_segments(media_kind TEXT, media_key TEXT, title TEXT, start_at INTEGER, date_key TEXT, duration_ms INTEGER, chars INTEGER, profile_id INTEGER);
+             INSERT INTO study_segments VALUES
+               ('book', 'bk1', 'New Title', 0, '2026-10-01', 600000, 1500, 4),
+               ('book', 'bk1', 'Old Title', 0, '2026-10-01', 600000, 1500, 1),
+               ('book', 'bk1', 'New Title', 1700000001000, '2026-10-02', 300000, 800, 4),
+               ('book', 'bk1', 'Old Title', 1700000002000, '2026-10-02', 300000, 800, 1);",
+        )
+        .unwrap();
+        let snap = parse_fushi_snapshot(&conn).unwrap();
+        assert_eq!(snap.deduped_rows, 2);
+        assert_eq!(snap.events.len(), 2);
     }
 
     #[test]
