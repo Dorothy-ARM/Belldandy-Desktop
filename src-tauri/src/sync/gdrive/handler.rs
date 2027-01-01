@@ -303,7 +303,7 @@ pub async fn download(
         file.size
             .as_ref()
             .and_then(|size| size.parse().ok())
-            .unwrap(),
+            .unwrap_or(0),
         on_progress,
     )
     .await

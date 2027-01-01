@@ -144,7 +144,11 @@ pub(super) fn missing_books() -> Vec<String> {
 }
 
 fn missing_epub(record: &SyncRecord) -> bool {
-    record.needs_download(SyncFileType::Epub) && record.files[&SyncFileType::Epub].value.is_some()
+    record.needs_download(SyncFileType::Epub)
+        && record
+            .files
+            .get(&SyncFileType::Epub)
+            .is_some_and(|file| file.value.is_some())
 }
 
 type PendingFile = (SyncFileType, Direction, Option<u64>);
@@ -499,12 +503,58 @@ pub async fn download_book(
     Ok(metadata)
 }
 
+const MAX_PATH_COMPONENT_UTF8_BYTES: usize = 255;
+
+fn fit_utf8_bytes(value: &str, max_bytes: usize) -> &str {
+    if value.len() <= max_bytes {
+        return value;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    &value[..end]
+}
+
+fn versioned_upload_name(source: i64, file_name: &str) -> String {
+    let extension = file_name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext)
+        .filter(|ext| (1..=10).contains(&ext.len()) && ext.chars().all(char::is_alphanumeric))
+        .map(|ext| format!(".{ext}"))
+        .unwrap_or_default();
+    let stem = file_name.strip_suffix(&extension).unwrap_or(file_name);
+    let prefixed = format!("{source}-{stem}");
+    let budget = MAX_PATH_COMPONENT_UTF8_BYTES.saturating_sub(extension.len());
+    format!("{}{}", fit_utf8_bytes(&prefixed, budget), extension)
+}
+
+fn upload_name(record: &SyncRecord, file_type: SyncFileType, source: i64, file_name: &str) -> String {
+    let nfc_name: String = file_name.nfc().collect();
+    let needs_versioning = match file_type {
+        SyncFileType::Sasayaki => true,
+        // Version any re-upload after a previous publication or removal tombstone so
+        // Drive's name-based deduplication cannot silently serve stale bytes.
+        SyncFileType::Epub => record.files.contains_key(&SyncFileType::Epub),
+        SyncFileType::Cover => record.files.contains_key(&SyncFileType::Cover),
+    };
+    if needs_versioning {
+        versioned_upload_name(source, &nfc_name)
+    } else {
+        nfc_name
+    }
+}
+
 async fn upload_file(key: &str, file_type: SyncFileType, listing: &Listing) -> SyncResult<()> {
-    let record = store().state().books[key].clone();
+    let Some(record) = store().state().books.get(key).cloned() else {
+        return Ok(());
+    };
     if !record.needs_upload(file_type) {
         return Ok(());
     }
-    let source = record.sources[&file_type];
+    let Some(&source) = record.sources.get(&file_type) else {
+        return Ok(());
+    };
     let url = store().source_url(key, file_type);
     let Some(url) = url else {
         if store().publish_file(key, file_type, None, source, record.generation)? {
@@ -512,18 +562,11 @@ async fn upload_file(key: &str, file_type: SyncFileType, listing: &Listing) -> S
         }
         return Ok(());
     };
-    let file_name: String = url.file_name().unwrap().to_string_lossy().nfc().collect();
-    let previous_epub = record
-        .files
-        .get(&SyncFileType::Epub)
-        .and_then(|reference| reference.value.as_deref());
-    let name = if file_type == SyncFileType::Sasayaki {
-        format!("{source}-{file_name}")
-    } else if file_type == SyncFileType::Epub && previous_epub.is_some() {
-        format!("{source}-{file_name}")
-    } else {
-        file_name
-    };
+    let file_name = url
+        .file_name()
+        .ok_or_else(|| SyncError::Other(format!("Missing filename for {}", url.display())))?
+        .to_string_lossy();
+    let name = upload_name(&record, file_type, source, &file_name);
 
     let total = std::fs::metadata(&url)?.len();
     let meter = begin(key, file_type, Direction::Upload, total);
@@ -562,22 +605,36 @@ async fn download_file(
 ) -> SyncResult<()> {
     let (record, name) = {
         let mut store = store();
-        let record = &store.state().books[key];
+        let Some(record) = store.state().books.get(key) else {
+            return Ok(());
+        };
         if !record.needs_download(file_type) {
             return Ok(());
         }
-        let reference = &record.files[&file_type];
+        let Some(reference) = record.files.get(&file_type) else {
+            return Ok(());
+        };
         let Some(name) = &reference.value else {
             let reference = reference.clone();
-            return store.apply_downloaded_file(key, file_type, None, &reference);
+            let original = record.clone();
+            return store.apply_downloaded_file(
+                key,
+                file_type,
+                None,
+                &reference,
+                Some(&original),
+                None,
+            );
         };
         (record.clone(), name.clone())
     };
-    let reference = &record.files[&file_type];
+    let Some(reference) = record.files.get(&file_type) else {
+        return Ok(());
+    };
     let root = SyncStorage::book_directory(key, record.deleted);
 
     if record.deleted
-        && statistics::load_folder(app(), key)
+        && statistics::load_folder_checked(app(), key)?
             .values()
             .all(|change| change.value.is_none())
     {
@@ -613,36 +670,25 @@ async fn download_file(
         name
     };
     let destination = root.join(&file_name);
-    {
-        let store = store();
-        if !store
-            .state()
-            .books
-            .get(key)
-            .is_some_and(|current| current.can_apply_download(&record, file_type))
-        {
-            return Ok(());
-        }
-        std::fs::create_dir_all(&root)?;
-        library::rename_retrying(&staged.0, &destination)?;
-    }
-    if file_type == SyncFileType::Epub {
-        let root = root.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            if let Ok(epub) = rbook::Epub::open(&destination) {
-                library::process_book_info(&epub, &root).ok();
-                if let Some(mut metadata) = library::load_metadata_at(&root)
-                    && metadata.book_language.is_none()
-                    && let Some(lang) = library::language_from_epub(&epub)
-                {
-                    metadata.book_language = Some(lang);
-                    library::save_metadata(&metadata, &root).ok();
-                }
-            }
+
+    // Parse & validate EPUB in temp staging BEFORE touching the book directory or taking lock.
+    let parsed_epub = if file_type == SyncFileType::Epub {
+        let staged_path = staged.0.clone();
+        let (info, lang) = tauri::async_runtime::spawn_blocking(move || {
+            let epub = rbook::Epub::open(&staged_path)
+                .map_err(|error| format!("Downloaded EPUB is unreadable: {error}"))?;
+            let info = library::process_book(&epub);
+            let lang = library::language_from_epub(&epub);
+            Ok::<_, String>((info, lang))
         })
         .await
-        .ok();
-    }
+        .map_err(|error| SyncError::Other(error.to_string()))?
+        .map_err(SyncError::Other)?;
+        Some((info, lang))
+    } else {
+        None
+    };
+
     let relative = format!(
         "Books/{}{}/{}",
         if record.deleted {
@@ -653,13 +699,49 @@ async fn download_file(
         root.file_name().unwrap().to_string_lossy(),
         file_name
     );
-    store().apply_downloaded_file(key, file_type, Some(&relative), reference)
+
+    // Atomically verify version, commit file + bookinfo + bookmark + metadata under a single lock.
+    let mut store = store();
+    if !store
+        .state()
+        .books
+        .get(key)
+        .is_some_and(|current| current.can_apply_download(&record, file_type))
+    {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&root)?;
+    library::rename_retrying(&staged.0, &destination)?;
+    let detected_language = if let Some((info, lang)) = parsed_epub {
+        library::apply_book_info(&info, &root).map_err(SyncError::Other)?;
+        lang
+    } else {
+        None
+    };
+    store.apply_downloaded_file(
+        key,
+        file_type,
+        Some(&relative),
+        reference,
+        Some(&record),
+        detected_language.as_deref(),
+    )
 }
 
 async fn cleanup_files(key: &str, listing: &Listing) -> SyncResult<()> {
-    let generations: Vec<i64> = store().state().books[key].cleanup.iter().copied().collect();
+    let generations: Vec<i64> = store()
+        .state()
+        .books
+        .get(key)
+        .map(|record| record.cleanup.iter().copied().collect())
+        .unwrap_or_default();
     for generation in generations {
-        if store().state().books[key].pending {
+        if store()
+            .state()
+            .books
+            .get(key)
+            .is_none_or(|record| record.pending)
+        {
             return Ok(());
         }
 
@@ -667,7 +749,7 @@ async fn cleanup_files(key: &str, listing: &Listing) -> SyncResult<()> {
         let remote = read_state(&files, SyncBook::merge).await?;
         store().merge_book(key, remote.as_ref())?;
 
-        let Some(book) = store().load_book(key, remote.as_ref()) else {
+        let Some(book) = store().load_book(key, remote.as_ref())? else {
             return Ok(());
         };
         if book.has_changes(remote.as_ref()) {
@@ -685,15 +767,17 @@ async fn cleanup_files(key: &str, listing: &Listing) -> SyncResult<()> {
             } else {
                 let files = drive::children(folder, None).await?;
 
-                let cover = book
-                    .files
-                    .get(&SyncFileType::Cover)
-                    .and_then(|file| file.value.clone());
-                for file in files
-                    .iter()
-                    .filter(|file| !file.is_folder() && Some(&file.name) != cover.as_ref())
-                {
-                    let current = store().state().books[key].clone();
+                for file in files.iter().filter(|file| !file.is_folder()) {
+                    let Some(current) = store().state().books.get(key).cloned() else {
+                        return Ok(());
+                    };
+                    let current_cover = current
+                        .files
+                        .get(&SyncFileType::Cover)
+                        .and_then(|published| published.value.as_ref());
+                    if Some(&file.name) == current_cover {
+                        continue;
+                    }
                     let referenced = [SyncFileType::Epub, SyncFileType::Sasayaki]
                         .iter()
                         .filter_map(|file_type| current.files.get(file_type))
@@ -718,4 +802,60 @@ async fn cleanup_files(key: &str, listing: &Listing) -> SyncResult<()> {
         store().finish_cleanup(key, generation)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sync::model::Timestamped;
+
+    #[test]
+    fn upload_name_versions_after_removal_and_cover_replacement() {
+        let mut record = SyncRecord::new(1, false);
+        assert_eq!(
+            upload_name(&record, SyncFileType::Epub, 1000, "novel.epub"),
+            "novel.epub"
+        );
+        assert_eq!(
+            upload_name(&record, SyncFileType::Cover, 1000, "cover.jpg"),
+            "cover.jpg"
+        );
+        assert_eq!(
+            upload_name(&record, SyncFileType::Sasayaki, 1000, "sasayaki_match.json"),
+            "1000-sasayaki_match.json"
+        );
+
+        // EPUB removal tombstone -> re-import must version filename
+        record.files.insert(
+            SyncFileType::Epub,
+            Timestamped {
+                modified: 1000,
+                value: None,
+            },
+        );
+        assert_eq!(
+            upload_name(&record, SyncFileType::Epub, 2000, "novel.epub"),
+            "2000-novel.epub"
+        );
+
+        // Cover replacement -> must version filename even if local filename is identical
+        record.files.insert(
+            SyncFileType::Cover,
+            Timestamped {
+                modified: 1000,
+                value: Some("cover.jpg".to_string()),
+            },
+        );
+        assert_eq!(
+            upload_name(&record, SyncFileType::Cover, 3000, "cover.jpg"),
+            "3000-cover.jpg"
+        );
+
+        // Long UTF-8 CJK filename stays within 255 UTF-8 bytes and preserves .epub
+        let long_cjk = format!("{}.epub", "あ".repeat(120));
+        let versioned = upload_name(&record, SyncFileType::Epub, 1735689600000, &long_cjk);
+        assert!(versioned.len() <= MAX_PATH_COMPONENT_UTF8_BYTES);
+        assert!(versioned.ends_with(".epub"));
+        assert!(versioned.starts_with("1735689600000-"));
+    }
 }

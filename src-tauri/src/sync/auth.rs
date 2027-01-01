@@ -80,34 +80,81 @@ pub async fn save_oauth_config(
     }
     let secret = client_secret.trim();
     let (previous_id, previous_secret) = resolved_credentials();
+    let builtin_id = BUILTIN_CLIENT_ID.trim();
+    let builtin_secret = BUILTIN_CLIENT_SECRET.trim();
+    let prev_custom_id = get_token("customClientId");
+    let prev_custom_secret = get_token("customClientSecret");
+    let had_custom = prev_custom_id
+        .as_deref()
+        .is_some_and(|v| !v.trim().is_empty());
     let same_client = previous_id == id;
     if secret.is_empty() && (!same_client || previous_secret.is_empty()) {
         return Err("更换 Client ID 时必须同时填写对应的 Client Secret".to_string());
     }
     let client_changed = previous_id != id;
-    if !secret.is_empty() {
-        save_token("customClientSecret", secret)?;
+
+    // Keep built-in mode intact when saving the built-in client ID without a new secret.
+    if !had_custom
+        && secret.is_empty()
+        && !builtin_id.is_empty()
+        && id == builtin_id
+        && !builtin_secret.is_empty()
+    {
+        return Ok(get_oauth_config());
     }
-    save_token("customClientId", id)?;
+
+    let effective_secret = if !secret.is_empty() {
+        secret.to_string()
+    } else {
+        previous_secret
+    };
+    if !effective_secret.is_empty() {
+        save_token("customClientSecret", &effective_secret)?;
+    }
+    if let Err(error) = save_token("customClientId", id) {
+        match prev_custom_secret {
+            Some(old) => {
+                let _ = save_token("customClientSecret", &old);
+            }
+            None => {
+                entry("customClientSecret").delete_credential().ok();
+            }
+        }
+        if let Some(old_id) = prev_custom_id {
+            let _ = save_token("customClientId", &old_id);
+        }
+        return Err(error);
+    }
     if client_changed {
-        manager::stop().await;
         clear_tokens();
+        manager::reset_for_oauth_client_change()
+            .await
+            .map_err(|error| error.to_string())?;
     }
     Ok(get_oauth_config())
 }
 
 pub async fn clear_oauth_config() -> Result<OAuthConfigInfo, String> {
     let (previous_id, _) = resolved_credentials();
-    for key in ["customClientId", "customClientSecret"] {
-        match entry(key).delete_credential() {
-            Ok(()) | Err(keyring_core::Error::NoEntry) => {}
-            Err(error) => return Err(format!("Failed to clear {key}: {error}")),
+    let prev_custom_id = get_token("customClientId");
+    match entry("customClientId").delete_credential() {
+        Ok(()) | Err(keyring_core::Error::NoEntry) => {}
+        Err(error) => return Err(format!("Failed to clear customClientId: {error}")),
+    }
+    if let Err(error) = entry("customClientSecret").delete_credential()
+        && !matches!(error, keyring_core::Error::NoEntry)
+    {
+        if let Some(old_id) = prev_custom_id {
+            let _ = save_token("customClientId", &old_id);
         }
+        return Err(format!("Failed to clear customClientSecret: {error}"));
     }
     let (next_id, _) = resolved_credentials();
     if previous_id != next_id {
-        manager::stop().await;
         clear_tokens();
+        manager::reset_for_oauth_client_change()
+            .await
+            .map_err(|error| error.to_string())?;
     }
     Ok(get_oauth_config())
 }
@@ -195,7 +242,7 @@ async fn authorize() -> Result<(), String> {
     let state = Uuid::new_v4().simple().to_string();
 
     let auth_url = format!(
-        "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&code_challenge={}&code_challenge_method=S256&state={}",
+        "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&access_type=offline&prompt=consent&code_challenge={}&code_challenge_method=S256&state={}",
         urlencoding::encode(&client_id),
         urlencoding::encode(&redirect_uri),
         urlencoding::encode(SCOPE),
@@ -278,15 +325,33 @@ pub async fn refresh_access_token() -> Result<String, GoogleDriveError> {
 
     let status = response.status().as_u16();
     if status != 200 {
-        if status == 400 || status == 401 {
+        let body = response.text().await.unwrap_or_default();
+        let permanent = status == 401
+            || (status == 400
+                && serde_json::from_str::<serde_json::Value>(&body)
+                    .ok()
+                    .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+                    .is_some_and(|err| {
+                        matches!(
+                            err.as_str(),
+                            "invalid_grant" | "invalid_client" | "unauthorized_client"
+                        )
+                    }));
+        if permanent {
             clear_tokens();
+            return Err("Failed to refresh token\nPlease sign in again"
+                .to_string()
+                .into());
         }
-        return Err("Failed to refresh token\nPlease sign in again"
-            .to_string()
-            .into());
+        return Err(GoogleDriveError::Unavailable(format!(
+            "Token refresh temporarily failed (HTTP {status})"
+        )));
     }
     let tokens: TokenResponse = response.json().await.map_err(|e| e.to_string())?;
     save_token("accessToken", &tokens.access_token).ok();
+    if let Some(rotated_refresh) = tokens.refresh_token.filter(|s| !s.is_empty()) {
+        save_token("refreshToken", &rotated_refresh).ok();
+    }
     Ok(tokens.access_token)
 }
 

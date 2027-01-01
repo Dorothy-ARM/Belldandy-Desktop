@@ -44,6 +44,8 @@ pub struct BookMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epub: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epub_removed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover: Option<String>,
     #[serde(default)]
     pub folder: String,
@@ -88,6 +90,7 @@ impl BookMetadata {
             title,
             author,
             epub: None,
+            epub_removed: None,
             cover,
             folder,
             last_access,
@@ -429,6 +432,7 @@ pub fn remove_book_epub(app: AppHandle, id: String) -> Result<(), String> {
     delete(&epub)?;
     delete(&dir.join(crate::sync::storage::SASAYAKI_TRANSCRIPT))?;
     metadata.epub = None;
+    metadata.epub_removed = Some(true);
 
     let archived_cover = dir.join(ARCHIVED_COVER);
     let mut cover_changed = false;
@@ -913,9 +917,8 @@ fn image_paths(content: &str, chapter_key: &str, manifest_keys: &HashSet<String>
         .collect()
 }
 
-pub(crate) fn process_book_info(epub: &Epub, root: &Path) -> Result<(), String> {
-    let info = process_book(epub);
-    write_book_json(&root.join(BOOKINFO_FILE), &info)?;
+pub(crate) fn apply_book_info(info: &BookInfo, root: &Path) -> Result<(), String> {
+    write_book_json(&root.join(BOOKINFO_FILE), info)?;
 
     if let Some(bookmark) = load_bookmark_at(root) {
         let position = info.resolve_character_position(bookmark.character_count);
@@ -929,6 +932,11 @@ pub(crate) fn process_book_info(epub: &Epub, root: &Path) -> Result<(), String> 
             .map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+pub(crate) fn process_book_info(epub: &Epub, root: &Path) -> Result<(), String> {
+    let info = process_book(epub);
+    apply_book_info(&info, root)
 }
 
 pub(crate) fn process_book(epub: &Epub) -> BookInfo {
@@ -1157,6 +1165,7 @@ pub fn import_book(app: AppHandle, path: String) -> Result<BookMetadata, String>
         meta.preserve_belldandy_fields(existing);
     }
     meta.epub = Some(source_name);
+    meta.epub_removed = None;
     meta.renamed_title = existing
         .as_ref()
         .and_then(|existing| existing.renamed_title.clone());

@@ -213,10 +213,16 @@ async fn changes() -> SyncResult<RemoteChanges> {
         match page.next_page_token {
             Some(next) => cursor = next,
             None => {
+                let Some(cursor) = page.new_start_page_token else {
+                    return Err(GoogleDriveError::Api(
+                        "Google Drive changes response omitted newStartPageToken.".to_string(),
+                    )
+                    .into());
+                };
                 return Ok(RemoteChanges {
                     listed,
                     changed,
-                    cursor: page.new_start_page_token.unwrap(),
+                    cursor,
                 });
             }
         }
@@ -322,7 +328,7 @@ async fn sync_book(key: &str, listed: Option<Vec<GoogleDriveFile>>) -> SyncResul
     let mut versions = file_versions(&files);
     store().merge_book(key, remote.as_ref())?;
 
-    let Some(book) = store().load_book(key, remote.as_ref()) else {
+    let Some(book) = store().load_book(key, remote.as_ref())? else {
         store().stop_syncing(key)?;
         return Ok(());
     };
@@ -335,19 +341,25 @@ async fn sync_book(key: &str, listed: Option<Vec<GoogleDriveFile>>) -> SyncResul
 
     {
         let mut store = store();
-        if store.state().books[key].pending
-            && store.load_book(key, remote.as_ref()).as_ref() == Some(&book)
+        if store
+            .state()
+            .books
+            .get(key)
+            .is_some_and(|record| record.pending)
+            && store.load_book(key, remote.as_ref())?.as_ref() == Some(&book)
         {
             store.clear_pending(key)?;
         }
     }
-    shared()
-        .remote_books
-        .insert(key.to_string(), (versions.clone(), remote.unwrap()));
-    shared()
-        .cache
-        .book_versions
-        .insert(key.to_string(), versions);
+    if let Some(remote) = remote {
+        shared()
+            .remote_books
+            .insert(key.to_string(), (versions.clone(), remote));
+        shared()
+            .cache
+            .book_versions
+            .insert(key.to_string(), versions);
+    }
     Ok(())
 }
 
@@ -398,7 +410,10 @@ async fn sync_shelves() -> SyncResult<()> {
         None => local,
     };
     store().apply_shelves(&merged)?;
-    if (Some(&merged) != remote.as_ref() && !merged.shelves.is_empty()) || files.len() > 1 {
+    if (Some(&merged) != remote.as_ref()
+        && (!merged.shelves.is_empty() || !merged.orders.is_empty()))
+        || files.len() > 1
+    {
         write_state(&merged, ".shelves.json", &files).await?;
     }
 

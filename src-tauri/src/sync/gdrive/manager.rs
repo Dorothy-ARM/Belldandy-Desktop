@@ -543,6 +543,25 @@ pub fn reset_connection(restoring_backup: bool) -> SyncResult<()> {
             replaced_root: manager.cache.replaced_root,
             ..Default::default()
         };
+        manager.remote_books.clear();
+        manager.unsupported_format = false;
+        manager.error_message = None;
+        manager.last_sync = None;
+    }
+    save_cache()?;
+    publish();
+    Ok(())
+}
+
+pub async fn reset_for_oauth_client_change() -> SyncResult<()> {
+    stop().await;
+    store().prepare_library()?;
+    store().remove_clean_placeholders()?;
+    store().reset_sync_state()?;
+    {
+        let mut manager = shared();
+        manager.cache = GoogleDriveSyncCache::default();
+        manager.remote_books.clear();
         manager.unsupported_format = false;
         manager.error_message = None;
         manager.last_sync = None;

@@ -204,7 +204,8 @@ impl SyncHighlight {
             offset: self.offset,
             text: self.text.clone(),
             text_furigana: self.text_furigana.clone(),
-            color: HighlightColor::from_raw_value(&self.color).unwrap(),
+            color: HighlightColor::from_raw_value(&self.color)
+                .unwrap_or(HighlightColor::Yellow),
             created_at: ms_to_apple(self.created_at),
         }
     }

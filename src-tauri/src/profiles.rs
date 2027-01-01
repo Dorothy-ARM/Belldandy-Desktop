@@ -78,10 +78,12 @@ pub(crate) fn save(path: &Path, data: &impl Serialize) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(data).map_err(|e| e.to_string())?;
     fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
     let tmp = path.with_extension(uuid::Uuid::new_v4().to_string());
-    fs::write(&tmp, bytes).and_then(|_| fs::rename(&tmp, path)).map_err(|e| {
-        let _ = fs::remove_file(tmp);
-        e.to_string()
-    })
+    fs::write(&tmp, bytes)
+        .and_then(|_| crate::library::rename_retrying(&tmp, path))
+        .map_err(|e| {
+            let _ = fs::remove_file(tmp);
+            e.to_string()
+        })
 }
 
 #[tauri::command]

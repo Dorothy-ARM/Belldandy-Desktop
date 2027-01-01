@@ -991,14 +991,14 @@ fn replace_directory(source: &Path, destination: &Path) -> Result<(), String> {
     }
     let had_existing = destination.exists();
     if had_existing
-        && let Err(error) = fs::rename(destination, &backup)
+        && let Err(error) = crate::library::rename_retrying(destination, &backup)
     {
         fs::remove_dir_all(&staged).ok();
         return Err(error.to_string());
     }
-    if let Err(error) = fs::rename(&staged, destination) {
+    if let Err(error) = crate::library::rename_retrying(&staged, destination) {
         if had_existing {
-            fs::rename(&backup, destination).ok();
+            crate::library::rename_retrying(&backup, destination).ok();
         }
         fs::remove_dir_all(&staged).ok();
         return Err(error.to_string());
@@ -1191,26 +1191,26 @@ fn install_updated_dictionary(
     let mut swapped: Vec<(PathBuf, PathBuf, Option<PathBuf>)> = Vec::new();
     for (stage, destination, backup, old) in staged {
         if let Some(old_path) = &old
-            && let Err(error) = fs::rename(old_path, &backup)
+            && let Err(error) = crate::library::rename_retrying(old_path, &backup)
         {
             fs::remove_dir_all(&stage).ok();
             for (dest, prev_backup, prev_old) in swapped.into_iter().rev() {
                 fs::remove_dir_all(&dest).ok();
                 if let Some(prev_old) = prev_old {
-                    fs::rename(&prev_backup, &prev_old).ok();
+                    crate::library::rename_retrying(&prev_backup, &prev_old).ok();
                 }
             }
             return Err(error.to_string());
         }
-        if let Err(error) = fs::rename(&stage, &destination) {
+        if let Err(error) = crate::library::rename_retrying(&stage, &destination) {
             if let Some(old_path) = &old {
-                fs::rename(&backup, old_path).ok();
+                crate::library::rename_retrying(&backup, old_path).ok();
             }
             fs::remove_dir_all(&stage).ok();
             for (dest, prev_backup, prev_old) in swapped.into_iter().rev() {
                 fs::remove_dir_all(&dest).ok();
                 if let Some(prev_old) = prev_old {
-                    fs::rename(&prev_backup, &prev_old).ok();
+                    crate::library::rename_retrying(&prev_backup, &prev_old).ok();
                 }
             }
             return Err(error.to_string());
