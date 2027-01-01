@@ -14,6 +14,7 @@ mod crash;
 mod css;
 mod dict;
 mod discord;
+mod english_aligner;
 mod fonts;
 mod hachidori;
 mod highlights;
@@ -179,6 +180,7 @@ pub fn run() {
             discord::discord_presence,
             backup::backup_folder,
             backup::restore_folder,
+            backup::export_fushi_books_backup,
             profiles::profile_get_active,
             profiles::profile_set_active,
             dict::load_collapsed_dictionaries,

@@ -1,7 +1,8 @@
 <script lang="ts">
   import { listen } from "@tauri-apps/api/event";
-  import { Film, Gamepad2, Headphones, Settings, Trash2, X } from "@lucide/svelte";
+  import { Film, Gamepad2, Headphones, Settings, Trash2, Upload, X } from "@lucide/svelte";
   import DailyGoal from "./DailyGoal.svelte";
+  import FushiExportSection from "./FushiExportSection.svelte";
   import LearningTrendReport from "./LearningTrendReport.svelte";
   import PageHeader from "./PageHeader.svelte";
   import { t } from "./i18n.svelte";
@@ -21,6 +22,7 @@
   let activeTab = $state<"daily" | "trend">("daily");
   let edit = $state<ReturnType<typeof StatisticsEdit>>();
   let settingsDialog = $state<HTMLDialogElement>();
+  let fushiExportDialog = $state<HTMLDialogElement>();
 
   $effect(() => {
     statsConfig.statisticsResetTime;
@@ -102,6 +104,14 @@
           </button>
         {/each}
       </div>
+      <button
+        class="btn btn-ghost btn-xs mr-1"
+        title={t("将 Belldandy 阅读记录导出为 Fushi 可导入的 .hoshi 包", "Export Belldandy reading records for Fushi")}
+        onclick={() => fushiExportDialog?.showModal()}
+      >
+        <Upload class="size-3.5" />
+        {t("导出到 Fushi", "Export to Fushi")}
+      </button>
       <button
         class="btn btn-ghost btn-sm btn-square"
         title={t("统计设置", "Settings")}
@@ -263,6 +273,21 @@
       </form>
     </div>
     <StatisticsSettings />
+  </div>
+  <form method="dialog" class="modal-backdrop">
+    <button>{t("关闭", "close")}</button>
+  </form>
+</dialog>
+
+<dialog class="modal" bind:this={fushiExportDialog}>
+  <div class="modal-box flex max-w-md flex-col gap-4">
+    <div class="flex items-center justify-between">
+      <h3 class="text-base font-semibold">{t("导出阅读记录到 Fushi", "Export Reading Records to Fushi")}</h3>
+      <form method="dialog">
+        <button class="btn btn-ghost btn-sm btn-square" title={t("关闭", "Close")}><X class="size-4" /></button>
+      </form>
+    </div>
+    <FushiExportSection defaultLanguage={model.languageFilter} />
   </div>
   <form method="dialog" class="modal-backdrop">
     <button>{t("关闭", "close")}</button>

@@ -7,6 +7,13 @@
   import { sasayakiConfig, saveSasayakiConfig } from "./sasayakiConfig.svelte";
   import type { BookInfo, SasayakiMatchData, SasayakiPlayback } from "./types";
 
+  type EngineChoice = "auto" | "nakuru" | "verdandi";
+  type TranscriberStatusInfo = {
+    status: string;
+    resolvedEngine: "nakuru" | "verdandi";
+    recommendedEngine: "nakuru" | "verdandi";
+    isa: string;
+  };
   type Progress =
     | { state: "downloading"; fraction: number }
     | { state: "transcribing"; through: number; duration: number; remaining: number | null }
@@ -17,13 +24,20 @@
     duration: number;
     audioName?: string | null;
     audioPath?: string | null;
+    engine?: string;
   };
 
   let { onMatched }: { onMatched: () => void } = $props();
 
   let dialog = $state<HTMLDialogElement>();
   let bookId = $state("");
-  let transcriberStatus = $state("");
+  let engineChoice = $state<EngineChoice>("auto");
+  let statusInfo = $state<TranscriberStatusInfo>({
+    status: "",
+    resolvedEngine: "nakuru",
+    recommendedEngine: "nakuru",
+    isa: "",
+  });
   let useAudio = $state(false);
   let subtitleFile = $state<string | null>(null);
   let audioFile = $state<string | null>(null);
@@ -36,7 +50,8 @@
   let audioMatchesTranscript = $state(false);
   let audioMatchSeq = 0;
 
-  const canTranscribe = $derived(transcriberStatus === "available");
+  const canTranscribe = $derived(statusInfo.status === "available");
+  const isVerdandi = $derived(statusInfo.resolvedEngine === "verdandi");
   const file = $derived(useAudio ? audioFile : subtitleFile);
   const hasPartialTranscript = $derived(
     transcript !== null &&
@@ -55,13 +70,14 @@
   $effect(() => {
     const id = bookId;
     const path = audioFile;
+    const engine = engineChoice;
     const hasTranscript = transcript !== null && transcript.through > 0;
     const seq = ++audioMatchSeq;
     if (!id || !path || !hasTranscript) {
       audioMatchesTranscript = false;
       return;
     }
-    invoke<boolean>("sasayaki_transcript_matches_audio", { id, path })
+    invoke<boolean>("sasayaki_transcript_matches_audio", { id, path, engine })
       .then((matched) => {
         if (seq === audioMatchSeq) audioMatchesTranscript = matched;
       })
@@ -70,15 +86,23 @@
       });
   });
 
+  async function refreshStatusAndData() {
+    statusInfo = await invoke<TranscriberStatusInfo>("sasayaki_transcriber_status", {
+      id: bookId,
+      engine: engineChoice,
+    });
+    await reload();
+  }
+
   export async function show(id: string) {
     bookId = id;
     if (!isMatching) {
       useAudio = false;
+      engineChoice = "auto";
       subtitleFile = null;
       matchError = "";
     }
-    transcriberStatus = await invoke<string>("sasayaki_transcriber_status");
-    await reload();
+    await refreshStatusAndData();
     if (canTranscribe && !isMatching) {
       const playback = await invoke<SasayakiPlayback | null>("sasayaki_load_playback", { id });
       audioFile = transcript?.audioPath ?? playback?.audioPath ?? null;
@@ -86,17 +110,37 @@
     dialog?.showModal();
   }
 
+  async function selectEngine(next: EngineChoice) {
+    if (isMatching || next === engineChoice) return;
+    engineChoice = next;
+    matchError = "";
+    await refreshStatusAndData();
+    if (canTranscribe && !audioFile) {
+      const playback = await invoke<SasayakiPlayback | null>("sasayaki_load_playback", {
+        id: bookId,
+      });
+      audioFile = transcript?.audioPath ?? playback?.audioPath ?? null;
+    }
+  }
+
   async function reload() {
     [matchData, transcript, characterCount] = await Promise.all([
       invoke<SasayakiMatchData | null>("sasayaki_load_match", { id: bookId }),
-      canTranscribe ? invoke<Transcript | null>("sasayaki_load_transcript", { id: bookId }) : null,
+      statusInfo.status === "available"
+        ? invoke<Transcript | null>("sasayaki_load_transcript", {
+            id: bookId,
+            engine: engineChoice,
+          })
+        : null,
       invoke<BookInfo>("load_book_info", { id: bookId }).then((info) => info.characterCount),
     ]);
   }
 
   async function pickFile() {
     const extensions = useAudio ? ["mp3", "m4b", "m4a", "mp4"] : ["srt", "txt"];
-    const result = await open({ filters: [{ name: useAudio ? t("音频", "Audio") : t("字幕", "Subtitles"), extensions }] });
+    const result = await open({
+      filters: [{ name: useAudio ? t("音频", "Audio") : t("字幕", "Subtitles"), extensions }],
+    });
     if (!result) return;
     if (useAudio) audioFile = result;
     else subtitleFile = result;
@@ -120,7 +164,26 @@
       );
       if (!confirmed) return;
       forceRestart = true;
+    } else if (matchData && !matchData.partial && characterCount > 0) {
+      const existingPct =
+        (matchData.matches.reduce((sum, m) => sum + m.length, 0) / characterCount) * 100;
+      if (existingPct >= 20 && !resumable) {
+        const confirmed = await ask(
+          t(
+            `当前书籍已有 ${existingPct.toFixed(1)}% 的完整匹配结果。重新匹配将在完成后覆盖它（原结果会自动备份为 sasayaki_match.prev.json），是否继续？`,
+            `This book already has a ${existingPct.toFixed(1)}% match. Running matching again will replace it once complete (the previous match is automatically backed up to sasayaki_match.prev.json). Continue?`,
+          ),
+          {
+            title: t("覆盖现有匹配？", "Replace existing match?"),
+            kind: "warning",
+            okLabel: t("继续", "Continue"),
+            cancelLabel: t("取消", "Cancel"),
+          },
+        );
+        if (!confirmed) return;
+      }
     }
+
     isMatching = true;
     matchError = "";
     const onProgress = new Channel<Progress>((message) => (progress = message));
@@ -131,6 +194,7 @@
           path: file,
           performance: sasayakiConfig.sasayakiTranscriptionPerformance,
           forceRestart,
+          engine: engineChoice,
           onProgress,
         });
       else await invoke("sasayaki_match", { id: bookId, path: file });
@@ -150,15 +214,18 @@
 
   async function clearTranscript() {
     if (
-      !(await ask(t("仅清除转写数据，保留匹配结果。", "Only clears transcription data, match is kept."), {
-        title: t("清除转写？", "Clear transcription?"),
-        kind: "warning",
-        okLabel: t("清除", "Clear"),
-        cancelLabel: t("取消", "Cancel"),
-      }))
+      !(await ask(
+        t("仅清除当前引擎的转写数据，保留匹配结果。", "Only clears transcription data for the selected engine; match is kept."),
+        {
+          title: t("清除转写？", "Clear transcription?"),
+          kind: "warning",
+          okLabel: t("清除", "Clear"),
+          cancelLabel: t("取消", "Cancel"),
+        },
+      ))
     )
       return;
-    await invoke("sasayaki_clear_transcript", { id: bookId });
+    await invoke("sasayaki_clear_transcript", { id: bookId, engine: engineChoice });
     transcript = null;
     matchError = "";
   }
@@ -166,11 +233,11 @@
   function progressLabel(progress: Progress | null): string {
     switch (progress?.state) {
       case "downloading":
-        return `${t("正在下载模型…", "Downloading model…")} ${Math.floor(progress.fraction * 100)}%`;
+        return `${isVerdandi ? t("正在下载 Verdandi 英语模型…", "Downloading Verdandi English model…") : t("正在下载模型…", "Downloading model…")} ${Math.floor(progress.fraction * 100)}%`;
       case "transcribing":
         return `${t("正在转写", "Transcribing")} ${timeString(progress.through)} / ${timeString(progress.duration)}`;
       case "rechecking":
-        return `${t("正在复查缺漏", "Rechecking gaps")} ${progress.done} / ${progress.total}`;
+        return `${isVerdandi ? t("正在精修声学缺漏", "Refining acoustic gaps") : t("正在复查缺漏", "Rechecking gaps")} ${progress.done} / ${progress.total}`;
       case "aligning":
         return t("正在对齐…", "Aligning…");
       default:
@@ -192,6 +259,14 @@
   function fileName(path: string): string {
     return path.split(/[\\/]/).pop() ?? path;
   }
+
+  function engineSummary(): string {
+    if (statusInfo.resolvedEngine === "verdandi") {
+      const isa = statusInfo.isa ? ` · ${statusInfo.isa}` : "";
+      return t(`Verdandi 英语引擎（ZipFA INT8${isa}）`, `Verdandi English Engine (ZipFA INT8${isa})`);
+    }
+    return t("Nakuru 日语引擎", "Nakuru Japanese Engine");
+  }
 </script>
 
 <dialog class="modal" bind:this={dialog} onclose={pause}>
@@ -208,18 +283,42 @@
         </button>
         <button
           class="btn join-item btn-sm flex-1 {useAudio ? 'btn-active' : ''}"
-          disabled={!canTranscribe || isMatching}
+          disabled={(!canTranscribe && engineChoice === "nakuru") || isMatching}
           onclick={() => (useAudio = true)}
         >
           {t("转写", "Transcription")}
         </button>
       </div>
 
-      {#if transcriberStatus === "unsupportedCpu"}
-        <span class="text-sm text-base-content/60">{t("转写需要支持 AVX2 和 FMA 的处理器。", "Transcription requires a CPU with AVX2 and FMA.")}</span>
+      {#if isWindows && useAudio}
+        <div class="flex flex-col gap-1.5">
+          <div class="flex items-center justify-between gap-3">
+            <span class="text-sm">{t("引擎", "Engine")}</span>
+            <div class="join">
+              {#each [["auto", t("自动", "Auto")], ["nakuru", t("日语", "JA")], ["verdandi", t("英语", "EN")]] as const as [val, label] (val)}
+                <button
+                  class="btn join-item btn-sm {engineChoice === val ? 'btn-active' : ''}"
+                  disabled={isMatching}
+                  onclick={() => selectEngine(val)}
+                >
+                  {label}
+                </button>
+              {/each}
+            </div>
+          </div>
+          <span class="text-xs text-base-content/60">
+            {t("当前使用：", "Active: ")}{engineSummary()}
+          </span>
+        </div>
       {/if}
 
-      {#if isWindows && useAudio}
+      {#if statusInfo.status === "unsupportedCpu"}
+        <span class="text-sm text-base-content/60">
+          {t("Nakuru 日语转写需要支持 AVX2 和 FMA 的处理器；英语书籍可切换至 Verdandi 引擎。", "Nakuru Japanese transcription requires AVX2 and FMA; English books can use Verdandi.")}
+        </span>
+      {/if}
+
+      {#if isWindows && useAudio && canTranscribe}
         <div class="flex items-center justify-between gap-3">
           <span class="text-sm">{t("性能", "Performance")}</span>
           <div class="join">
@@ -260,7 +359,9 @@
             <span class="text-sm tabular-nums">{progressLabel(progress)}</span>
             {#if (progress?.state === "transcribing" || progress?.state === "rechecking") && progress.remaining !== null}
               <span class="text-xs text-base-content/60">
-                {progress.remaining < 60 ? t("剩余不足 1 分钟", "less than 1 min left") : t(`约剩 ${Math.ceil(progress.remaining / 60)} 分钟`, `about ${Math.ceil(progress.remaining / 60)} min left`)}
+                {progress.remaining < 60
+                  ? t("剩余不足 1 分钟", "less than 1 min left")
+                  : t(`约剩 ${Math.ceil(progress.remaining / 60)} 分钟`, `about ${Math.ceil(progress.remaining / 60)} min left`)}
               </span>
             {/if}
           </div>
@@ -269,7 +370,7 @@
           <button class="btn btn-sm" onclick={pause}>{t("暂停", "Pause")}</button>
         {/if}
       {:else}
-        <button class="btn btn-neutral btn-sm" onclick={start} disabled={!file}>
+        <button class="btn btn-neutral btn-sm" onclick={start} disabled={!file || (useAudio && !canTranscribe)}>
           {resumable ? t("继续", "Resume") : t("匹配", "Match")}
         </button>
       {/if}

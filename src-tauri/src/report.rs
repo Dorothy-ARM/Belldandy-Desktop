@@ -164,6 +164,7 @@ struct FushiEvent {
     fallback_date: Option<NaiveDate>,
     duration_sec: f64,
     chars: i64,
+    is_hoshi_import: bool,
 }
 
 #[derive(Clone)]
@@ -716,12 +717,22 @@ fn parse_fushi_snapshot(conn: &Connection) -> Option<FushiSnapshot> {
         }
     }
 
-    let mut stmt = conn
-        .prepare(
-            "SELECT media_kind, media_key, title, start_at, date_key, duration_ms, chars, profile_id FROM study_segments",
-        )
-        .ok()?;
-    let mut raw_rows: Vec<(String, String, String, i64, String, i64, i64, i64)> = Vec::new();
+    let has_device_id = conn
+        .prepare("PRAGMA table_info(study_segments)")
+        .ok()
+        .and_then(|mut s| {
+            s.query_map([], |row| row.get::<_, String>(1))
+                .ok()
+                .map(|rows| rows.flatten().any(|col| col == "device_id"))
+        })
+        .unwrap_or(false);
+    let query = if has_device_id {
+        "SELECT media_kind, media_key, title, start_at, date_key, duration_ms, chars, profile_id, COALESCE(device_id, '') FROM study_segments"
+    } else {
+        "SELECT media_kind, media_key, title, start_at, date_key, duration_ms, chars, profile_id, '' FROM study_segments"
+    };
+    let mut stmt = conn.prepare(query).ok()?;
+    let mut raw_rows: Vec<(String, String, String, i64, String, i64, i64, i64, String)> = Vec::new();
     let rows = stmt
         .query_map([], |row| {
             Ok((
@@ -733,6 +744,7 @@ fn parse_fushi_snapshot(conn: &Connection) -> Option<FushiSnapshot> {
                 row.get::<_, i64>(5).unwrap_or(0),
                 row.get::<_, i64>(6).unwrap_or(0),
                 row.get::<_, i64>(7).unwrap_or(0),
+                row.get::<_, String>(8).unwrap_or_default(),
             ))
         })
         .ok()?;
@@ -758,7 +770,9 @@ fn parse_fushi_snapshot(conn: &Connection) -> Option<FushiSnapshot> {
     let mut game_titles: HashSet<String> = HashSet::new();
     let mut english_events = 0usize;
 
-    for (kind, media_key, title, start_at, date_key, dur_ms, chars, profile_id) in raw_rows {
+    for (kind, media_key, title, start_at, date_key, dur_ms, chars, profile_id, device_id) in
+        raw_rows
+    {
         if tombstones.contains(&(profile_id, kind.clone(), media_key.clone())) {
             continue;
         }
@@ -854,6 +868,7 @@ fn parse_fushi_snapshot(conn: &Connection) -> Option<FushiSnapshot> {
             fallback_date,
             duration_sec: (dur_ms.max(0) as f64) / 1000.0,
             chars: chars.max(0),
+            is_hoshi_import: device_id == "import:hoshi",
         });
     }
 
@@ -906,6 +921,7 @@ fn parse_fushi_snapshot(conn: &Connection) -> Option<FushiSnapshot> {
                 fallback_date: NaiveDate::parse_from_str(&date_key, "%Y-%m-%d").ok(),
                 duration_sec: dur_sec as f64,
                 chars: 0,
+                is_hoshi_import: false,
             });
         }
     }
@@ -1112,9 +1128,11 @@ pub fn detect_external_sources(
 }
 
 /// Expose deduplicated Fushi anime, galgame, audiobook, and English/JA reading history
-/// as `BookStatistics` entries so Belldandy's Daily Goal & Daily Statistics include Fushi!
+/// as `BookStatistics` entries so Belldandy's Daily Goal & Daily Statistics include Fushi
+/// without double-counting sessions already exported from Belldandy into Fushi!
 #[tauri::command(async)]
 pub fn load_fushi_statistics(
+    app: AppHandle,
     reset_time: i64,
     fushi_db_path: Option<String>,
 ) -> Vec<BookStatistics> {
@@ -1129,6 +1147,8 @@ pub fn load_fushi_statistics(
         return Vec::new();
     };
 
+    let mut belldandy_sessions_pool = collect_belldandy_sessions_pool(&app);
+
     // Group strictly by (media_kind, media_key, language) so Svelte keys are guaranteed unique
     // and games merge study_segments (chars) + galgame_sessions (duration) cleanly by game_id.
     type ItemKey = (&'static str, String, &'static str);
@@ -1139,6 +1159,20 @@ pub fn load_fushi_statistics(
     for ev in &snap.events {
         if ev.duration_sec <= 0.0 && ev.chars <= 0 {
             continue;
+        }
+        if matches!(ev.media_kind, "book" | "audiobook") {
+            let title_key = normalized_book_merge_key(&ev.title);
+            if consume_cross_source_duplicate(
+                &mut belldandy_sessions_pool,
+                &title_key,
+                ev.language,
+                ev.start_at_ms,
+                ev.duration_sec,
+                ev.chars,
+                ev.is_hoshi_import,
+            ) {
+                continue;
+            }
         }
         let date = if ev.start_at_ms > 0 {
             ms_to_shifted_date_minutes(ev.start_at_ms, reset_time)
@@ -1216,13 +1250,67 @@ fn normalized_book_merge_key(title: &str) -> String {
 #[derive(Clone, Copy)]
 struct SessionFingerprint {
     started_at_ms: i64,
+    ended_at_ms: i64,
     duration_sec: f64,
     chars: i64,
+    remaining_hoshi_sec: f64,
+    remaining_hoshi_chars: i64,
 }
 
-/// One-to-one cross-source session dedup: returns `true` and consumes a matching Belldandy
-/// session when a Fushi event has the same (normalized_title, lang), start timestamp within ±2s,
-/// duration within ±1.5s, and identical character count.
+fn collect_belldandy_sessions_pool(
+    app: &AppHandle,
+) -> HashMap<(String, String), Vec<SessionFingerprint>> {
+    let mut pool: HashMap<(String, String), Vec<SessionFingerprint>> = HashMap::new();
+    let mut dirs: Vec<(PathBuf, library::BookMetadata)> = library::book_dirs(app);
+    if let Ok(entries) = fs::read_dir(statistics::archive_directory(app)) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Some(meta) = library::load_metadata_at(&path) {
+                dirs.push((path, meta));
+            }
+        }
+    }
+    for (path, meta) in dirs {
+        let title = library::display_title(&meta);
+        let book_lang = guess_book_language(&title, meta.book_language.as_deref());
+        let Ok(Some(sessions)) = statistics::load_readonly(&path) else {
+            continue;
+        };
+        let title_key = normalized_book_merge_key(&title);
+        for change in sessions.values() {
+            let Some(session) = &change.value else {
+                continue;
+            };
+            if session.started_at <= 0 || (session.reading_time <= 0.0 && session.characters_read <= 0) {
+                continue;
+            }
+            let min_end = session
+                .started_at
+                .saturating_add((session.reading_time * 1000.0).round() as i64);
+            let ended_at_ms = session.ended_at.max(min_end);
+            pool.entry((title_key.clone(), book_lang.to_string()))
+                .or_default()
+                .push(SessionFingerprint {
+                    started_at_ms: session.started_at,
+                    ended_at_ms,
+                    duration_sec: session.reading_time,
+                    chars: session.characters_read,
+                    remaining_hoshi_sec: session.reading_time,
+                    remaining_hoshi_chars: session.characters_read,
+                });
+        }
+    }
+    pool
+}
+
+/// Cross-source session dedup:
+/// 1) Exact 1-to-1 match on `(normalized_title, lang)` with start within ±2s, duration within ±1.5s,
+///    and identical character count.
+/// 2) Hourly-split `import:hoshi` dedup: Fushi splits cross-hour Hoshi sessions (including paused
+///    sessions where `ended_at > started_at + reading_time`, e.g. 19:55–20:15 with 10 min active)
+///    into separate hourly `study_segments` tagged `device_id='import:hoshi'`. Any `import:hoshi`
+///    slice strictly contained inside `[started_at, ended_at]` whose duration and character count
+///    fit within the remaining unconsumed session budget is deduplicated cleanly.
 fn consume_cross_source_duplicate(
     pool: &mut HashMap<(String, String), Vec<SessionFingerprint>>,
     title_key: &str,
@@ -1230,6 +1318,7 @@ fn consume_cross_source_duplicate(
     start_at_ms: i64,
     duration_sec: f64,
     chars: i64,
+    is_hoshi_import: bool,
 ) -> bool {
     if start_at_ms <= 0 {
         return false;
@@ -1244,6 +1333,19 @@ fn consume_cross_source_duplicate(
     }) {
         list.swap_remove(pos);
         return true;
+    }
+    if is_hoshi_import && duration_sec > 0.0 {
+        let ev_end_ms = start_at_ms.saturating_add((duration_sec * 1000.0).round() as i64);
+        if let Some(fp) = list.iter_mut().find(|fp| {
+            start_at_ms >= fp.started_at_ms - 2_000
+                && ev_end_ms <= fp.ended_at_ms + 2_000
+                && fp.remaining_hoshi_sec + 2.0 >= duration_sec
+                && (chars == 0 || fp.remaining_hoshi_chars + 10 >= chars)
+        }) {
+            fp.remaining_hoshi_sec = (fp.remaining_hoshi_sec - duration_sec).max(0.0);
+            fp.remaining_hoshi_chars = (fp.remaining_hoshi_chars - chars).max(0);
+            return true;
+        }
     }
     false
 }
@@ -1298,7 +1400,7 @@ pub fn build_learning_report(
         if !matches_lang_filter(book_lang, lang_filter) {
             continue;
         }
-        let sessions = match statistics::load_checked(&path) {
+        let sessions = match statistics::load_readonly(&path) {
             Ok(Some(sessions)) => sessions,
             Ok(None) => continue,
             Err(error) => {
@@ -1323,13 +1425,20 @@ pub fn build_learning_report(
             }
             had_activity = true;
             if session.started_at > 0 {
+                let min_end = session
+                    .started_at
+                    .saturating_add((session.reading_time * 1000.0).round() as i64);
+                let ended_at_ms = session.ended_at.max(min_end);
                 belldandy_sessions_pool
                     .entry((title_key.clone(), book_lang.to_string()))
                     .or_default()
                     .push(SessionFingerprint {
                         started_at_ms: session.started_at,
+                        ended_at_ms,
                         duration_sec: session.reading_time,
                         chars: session.characters_read,
+                        remaining_hoshi_sec: session.reading_time,
+                        remaining_hoshi_chars: session.characters_read,
                     });
             }
             let date = statistics::StatisticsDay::date(
@@ -1406,6 +1515,7 @@ pub fn build_learning_report(
                         ev.start_at_ms,
                         ev.duration_sec,
                         ev.chars,
+                        ev.is_hoshi_import,
                     ) {
                         sources.fushi_deduped_rows += 1;
                         continue;
@@ -2211,8 +2321,11 @@ mod tests {
             .or_default()
             .push(SessionFingerprint {
                 started_at_ms: 1_765_000_000_000,
+                ended_at_ms: 1_765_000_600_000,
                 duration_sec: 600.0,
                 chars: 3000,
+                remaining_hoshi_sec: 600.0,
+                remaining_hoshi_chars: 3000,
             });
         // First matching Fushi event consumes the duplicate
         assert!(consume_cross_source_duplicate(
@@ -2222,6 +2335,7 @@ mod tests {
             1_765_000_001_000,
             600.5,
             3000,
+            false,
         ));
         // Second identical event is NOT consumed (strict 1-to-1)
         assert!(!consume_cross_source_duplicate(
@@ -2231,6 +2345,7 @@ mod tests {
             1_765_000_001_000,
             600.5,
             3000,
+            false,
         ));
         assert_eq!(format_reset_time(930), "15:30");
         assert_eq!(format_reset_time(1439), "23:59");
@@ -2369,6 +2484,96 @@ mod tests {
         let snap = parse_fushi_snapshot(&conn).unwrap();
         assert_eq!(snap.deduped_rows, 2);
         assert_eq!(snap.events.len(), 2);
+    }
+
+    #[test]
+    fn fushi_hourly_split_hoshi_import_deduplicates_cleanly() {
+        // Case 1: Continuous 10-minute Belldandy session (19:55–20:05) split evenly into two 5m slices.
+        let t_1955: i64 = 1_700_000_100_000;
+        let t_2000: i64 = t_1955 + 300_000;
+        let mut pool: HashMap<(String, String), Vec<SessionFingerprint>> = HashMap::new();
+        pool.insert(
+            ("harry potter".to_string(), "en".to_string()),
+            vec![SessionFingerprint {
+                started_at_ms: t_1955,
+                ended_at_ms: t_1955 + 600_000,
+                duration_sec: 600.0,
+                chars: 4000,
+                remaining_hoshi_sec: 600.0,
+                remaining_hoshi_chars: 4000,
+            }],
+        );
+        assert!(consume_cross_source_duplicate(
+            &mut pool,
+            "harry potter",
+            "en",
+            t_1955,
+            300.0,
+            2000,
+            true,
+        ));
+        assert!(consume_cross_source_duplicate(
+            &mut pool,
+            "harry potter",
+            "en",
+            t_2000,
+            300.0,
+            2000,
+            true,
+        ));
+        // Exhausted session budget must NOT swallow a third unrelated slice.
+        assert!(!consume_cross_source_duplicate(
+            &mut pool,
+            "harry potter",
+            "en",
+            t_2000 + 600_000,
+            300.0,
+            1800,
+            true,
+        ));
+
+        // Case 2: Paused cross-hour session (19:55–20:15 wall clock, 10m active reading)
+        // split by Fushi proportionally into 150s (19:55) + 450s (20:00).
+        let mut paused_pool: HashMap<(String, String), Vec<SessionFingerprint>> = HashMap::new();
+        paused_pool.insert(
+            ("harry potter".to_string(), "en".to_string()),
+            vec![SessionFingerprint {
+                started_at_ms: t_1955,
+                ended_at_ms: t_1955 + 1_200_000, // 20:15 wall clock
+                duration_sec: 600.0,
+                chars: 4000,
+                remaining_hoshi_sec: 600.0,
+                remaining_hoshi_chars: 4000,
+            }],
+        );
+        assert!(consume_cross_source_duplicate(
+            &mut paused_pool,
+            "harry potter",
+            "en",
+            t_1955,
+            150.0,
+            1000,
+            true,
+        ));
+        assert!(consume_cross_source_duplicate(
+            &mut paused_pool,
+            "harry potter",
+            "en",
+            t_2000,
+            450.0,
+            3000,
+            true,
+        ));
+        // Any extra slice exceeding remaining chars/duration is NOT swallowed.
+        assert!(!consume_cross_source_duplicate(
+            &mut paused_pool,
+            "harry potter",
+            "en",
+            t_2000,
+            60.0,
+            400,
+            true,
+        ));
     }
 
     #[test]

@@ -440,9 +440,33 @@ pub(crate) fn publish_match(
 ) -> Result<(), String> {
     // Serialize the comparison with the same lock used by sync and the subtitle importer.
     let mut storage = crate::sync::storage::shared();
-    let previous = if result.partial { library::read_json(&root.join(MATCH_FILE)) } else { None };
+    let match_path = root.join(MATCH_FILE);
+    let existing_raw = match fs::read(&match_path) {
+        Ok(bytes) => Some(bytes),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => {
+            return Err(format!(
+                "Could not read existing match file before replacing: {err}"
+            ));
+        }
+    };
+    let previous: Option<SasayakiMatchData> = match existing_raw.as_deref() {
+        Some(bytes) => serde_json::from_slice(bytes).ok(),
+        None => None,
+    };
     if !should_publish(result, previous.as_ref())? {
         return Ok(());
+    }
+    // Reliably preserve any existing non-partial match (or unparseable prior match file)
+    // before overwriting; a backup failure blocks overwriting so prior work cannot be lost.
+    if let Some(raw_bytes) = existing_raw.as_deref()
+        && !raw_bytes.is_empty()
+        && previous
+            .as_ref()
+            .is_none_or(|prev| !prev.partial && !prev.matches.is_empty())
+    {
+        crate::sync::storage::write_atomic(&root.join("sasayaki_match.prev.json"), raw_bytes)
+            .map_err(|err| format!("Could not back up existing match before replacing: {err}"))?;
     }
     let folder = library::load_metadata_at(root).ok_or("Book metadata is missing")?.folder;
     storage.save_sasayaki_match(result, &folder, root).map_err(|e| e.to_string())?;

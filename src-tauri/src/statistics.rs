@@ -154,6 +154,16 @@ pub fn set_statistics_reset_time(minutes: i64) {
 }
 
 pub fn load_checked(root: &Path) -> Result<Option<Sessions>, String> {
+    load_checked_inner(root, true)
+}
+
+/// Strictly read-only variant for analytics/report aggregation: converts legacy daily arrays
+/// in memory without writing back to `statistics.json`.
+pub fn load_readonly(root: &Path) -> Result<Option<Sessions>, String> {
+    load_checked_inner(root, false)
+}
+
+fn load_checked_inner(root: &Path, migrate_legacy: bool) -> Result<Option<Sessions>, String> {
     crate::sync::storage::wait_for_writes();
     let path = root.join(STATISTICS_FILE);
     let bytes = match fs::read(&path) {
@@ -167,7 +177,9 @@ pub fn load_checked(root: &Path) -> Result<Option<Sessions>, String> {
     if let Ok(daily) = serde_json::from_slice::<Vec<TtuStatistics>>(&bytes) {
         let key = library::folder_key(root);
         let sessions = TtuStatistics::legacy_sessions(&daily, &key);
-        library::write_book_json(&path, &sessions).ok();
+        if migrate_legacy {
+            library::write_book_json(&path, &sessions).ok();
+        }
         return Ok(Some(sessions));
     }
     Err(format!("Malformed statistics JSON at {}", path.display()))

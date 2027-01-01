@@ -406,4 +406,71 @@ impl MonoReader {
         }
         Ok(())
     }
+
+    /// Reads mono 16 kHz PCM starting at absolute sample `index`, normalized to `[-1.0, +1.0]`.
+    /// Returns the number of valid samples written into `output` (`0` once EOF is reached).
+    pub fn read_normalized(
+        &mut self,
+        index: usize,
+        output: &mut [f32],
+    ) -> windows::core::Result<usize> {
+        use windows::Win32::Media::MediaFoundation::*;
+
+        let skip = index.saturating_sub(self.start).min(self.samples.len());
+        self.samples.drain(..skip);
+        self.start += skip;
+        while !self.ended && self.start + self.samples.len() < index + output.len() {
+            let mut flags = 0;
+            let mut timestamp = 0;
+            let mut sample = None;
+            unsafe {
+                self.reader.ReadSample(
+                    MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32,
+                    0,
+                    None,
+                    Some(&mut flags),
+                    Some(&mut timestamp),
+                    Some(&mut sample),
+                )?;
+            }
+            self.ended = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0;
+            let Some(sample) = sample else {
+                continue;
+            };
+            if !self.anchored {
+                self.anchored = true;
+                self.start = (timestamp as f64 * Self::RATE as f64 / 1e7)
+                    .round()
+                    .max(0.0) as usize;
+            }
+            unsafe {
+                let buffer = sample.ConvertToContiguousBuffer()?;
+                let mut data = std::ptr::null_mut();
+                let mut len = 0;
+                buffer.Lock(&mut data, None, Some(&mut len))?;
+                let chunk = std::slice::from_raw_parts(data.cast::<i16>(), len as usize / 2);
+                self.samples.extend_from_slice(chunk);
+                buffer.Unlock()?;
+            }
+        }
+        let available_end = self.start + self.samples.len();
+        if self.ended && index >= available_end {
+            return Ok(0);
+        }
+        let valid_end = if self.ended {
+            available_end.min(index + output.len())
+        } else {
+            index + output.len()
+        };
+        let count = valid_end.saturating_sub(index);
+        const INV_I16_SCALE: f32 = 1.0 / 32768.0;
+        for (i, value) in output[..count].iter_mut().enumerate() {
+            let position = index + i;
+            *value = position
+                .checked_sub(self.start)
+                .and_then(|offset| self.samples.get(offset))
+                .map_or(0.0, |&sample| sample as f32 * INV_I16_SCALE);
+        }
+        Ok(count)
+    }
 }

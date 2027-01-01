@@ -124,6 +124,7 @@ export type SasayakiImage = {
 export type SasayakiMatchData = {
   matches: SasayakiMatch[];
   unmatched: number;
+  partial?: boolean;
   images: SasayakiImage[];
 };
 

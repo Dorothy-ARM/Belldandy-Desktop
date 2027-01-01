@@ -78,6 +78,7 @@
   import { attachPrompt, configureSync, syncConfig, saveSyncConfig, syncProviders } from "./syncConfig.svelte";
   import Appearance from "./Appearance.svelte";
   import About from "./About.svelte";
+  import FushiExportSection from "./FushiExportSection.svelte";
   import { defaultFonts } from "./readerConfig.svelte";
   import SasayakiSettings from "./SasayakiSettings.svelte";
   import SettingSlider from "./SettingSlider.svelte";
@@ -1838,6 +1839,10 @@
             {/if}
           </SettingsSection>
         {/each}
+
+        <SettingsSection title={t("导入到 Fushi", "Export to Fushi")}>
+          <FushiExportSection />
+        </SettingsSection>
 
         {#if backupError}
           <div class="alert alert-error">

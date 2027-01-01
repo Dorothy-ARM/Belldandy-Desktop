@@ -431,6 +431,7 @@ pub fn remove_book_epub(app: AppHandle, id: String) -> Result<(), String> {
     };
     delete(&epub)?;
     delete(&dir.join(crate::sync::storage::SASAYAKI_TRANSCRIPT))?;
+    delete(&dir.join(crate::transcriber::verdandi::ENGLISH_TRANSCRIPT_FILE))?;
     metadata.epub = None;
     metadata.epub_removed = Some(true);
 

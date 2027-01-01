@@ -846,6 +846,7 @@ impl SyncStorage {
                     .ok();
                 library::delete(&epub_url(&root, &epub))?;
                 library::delete(&root.join(SASAYAKI_TRANSCRIPT))?;
+                library::delete(&root.join(crate::transcriber::verdandi::ENGLISH_TRANSCRIPT_FILE))?;
             }
             metadata.epub_removed = epub_removed.then_some(true);
             if let Some(bookmark) = &book.bookmark {
@@ -1278,6 +1279,7 @@ impl SyncStorage {
             library::delete(&root.join(library::BOOKINFO_FILE))?;
             library::delete(&root.join(SASAYAKI_MATCH))?;
             library::delete(&root.join(SASAYAKI_TRANSCRIPT))?;
+            library::delete(&root.join(crate::transcriber::verdandi::ENGLISH_TRANSCRIPT_FILE))?;
             library::delete(&root.join(library::BOOKMARK_FILE))?;
             library::delete(&root.join(HIGHLIGHTS))?;
             library::delete(&root.join(library::PAGES_FILE))?;

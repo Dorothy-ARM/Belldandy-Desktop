@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -12,6 +13,7 @@ use crate::dict::LookupState;
 use crate::profiles::{Profile, Profiles};
 
 const MANIFEST_FILE: &str = ".belldandy-backup.json";
+const FUSHI_EXPORT_MARKER: &str = ".belldandy-fushi-export.json";
 const PROFILES_BACKUP_DIR: &str = ".belldandy-profiles";
 const EN_DICT_FILES: &[&str] = &["dict_config.json", "collapsed.json"];
 
@@ -19,6 +21,25 @@ const EN_DICT_FILES: &[&str] = &["dict_config.json", "collapsed.json"];
 struct BackupManifest {
     version: u32,
     folder: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FushiExportMarker {
+    version: u32,
+    purpose: String,
+    include_epubs: bool,
+    language: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct FushiExportSummary {
+    pub exported_books: usize,
+    pub archived_books: usize,
+    pub included_epubs: usize,
+    pub total_sessions: usize,
+    pub archive_bytes: u64,
+    pub language: String,
 }
 
 fn storage_dir(app: &AppHandle, folder: &str) -> Result<PathBuf, String> {
@@ -207,6 +228,12 @@ fn looks_like_books(restored: &Path) -> bool {
 }
 
 fn validate_restored_folder(restored: &Path, expected: &str) -> Result<(), String> {
+    if restored.join(FUSHI_EXPORT_MARKER).is_file() {
+        return Err(
+            "This archive is a Fushi reading-records export and cannot be restored as a full Belldandy backup."
+                .to_string(),
+        );
+    }
     let manifest_path = restored.join(MANIFEST_FILE);
     let mut had_manifest = false;
     if manifest_path.is_file() {
@@ -403,6 +430,430 @@ fn restore_archive(
     result
 }
 
+fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+fn confined_canonical(books_canon: &Path, path: &Path) -> Option<PathBuf> {
+    if is_symlink(path) {
+        return None;
+    }
+    let canon = fs::canonicalize(path).ok()?;
+    canon.starts_with(books_canon).then_some(canon)
+}
+
+fn normalize_zip_entry(name: &str) -> Option<String> {
+    let clean = name.replace('\\', "/");
+    let trimmed = clean.trim_start_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    for segment in trimmed.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return None;
+        }
+    }
+    Some(trimmed.to_string())
+}
+
+fn write_confined_file(
+    writer: &mut ZipWriter<BufWriter<fs::File>>,
+    books_canon: &Path,
+    src: &Path,
+    zip_name: &str,
+    seen: &mut HashSet<String>,
+    options: SimpleFileOptions,
+) -> Fallible<bool> {
+    let Some(canon) = confined_canonical(books_canon, src) else {
+        return Ok(false);
+    };
+    if !canon.is_file() {
+        return Ok(false);
+    }
+    let Some(entry_name) = normalize_zip_entry(zip_name) else {
+        return Ok(false);
+    };
+    if !seen.insert(entry_name.to_ascii_lowercase()) {
+        return Ok(false);
+    }
+    writer.start_file(&entry_name, options)?;
+    io::copy(&mut fs::File::open(&canon)?, writer)?;
+    Ok(true)
+}
+
+fn count_sessions_in_raw_statistics(bytes: &[u8]) -> Result<usize, String> {
+    let val = serde_json::from_slice::<serde_json::Value>(bytes)
+        .map_err(|e| format!("Malformed statistics.json: {e}"))?;
+    match val {
+        serde_json::Value::Object(map) => Ok(map
+            .values()
+            .filter(|entry| {
+                let session = entry.get("value").unwrap_or(entry);
+                let Some(obj) = session.as_object() else {
+                    return false;
+                };
+                let reading_time = obj
+                    .get("readingTime")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let chars = obj
+                    .get("charactersRead")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                reading_time > 0.0 || chars > 0
+            })
+            .count()),
+        // Support legacy daily-array statistics format (which Fushi's Hoshi importer parses directly).
+        serde_json::Value::Array(days) => Ok(days
+            .iter()
+            .filter(|entry| {
+                let Some(obj) = entry.as_object() else {
+                    return false;
+                };
+                let reading_time = obj
+                    .get("readingTime")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let chars = obj
+                    .get("charactersRead")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                reading_time > 0.0 || chars > 0
+            })
+            .count()),
+        _ => Err("Unsupported statistics.json root type".to_string()),
+    }
+}
+
+fn locate_book_epub(
+    dir: &Path,
+    dir_canon: &Path,
+    meta: &crate::library::BookMetadata,
+) -> Result<Option<PathBuf>, String> {
+    if meta.epub_removed == Some(true) {
+        return Ok(None);
+    }
+    if let Some(ref rel) = meta.epub {
+        let candidate = dir.join(rel);
+        if let Some(canon) = confined_canonical(dir_canon, &candidate)
+            && canon.is_file()
+            && canon
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("epub"))
+        {
+            return Ok(Some(canon));
+        }
+        // Do not silently substitute a different EPUB if metadata points to a missing/escaped file.
+        return Ok(None);
+    }
+    let mut candidates = Vec::new();
+    let entries = fs::read_dir(dir).map_err(|e| e.to_string())?;
+    for entry in entries.filter_map(Result::ok) {
+        let p = entry.path();
+        if let Some(canon) = confined_canonical(dir_canon, &p)
+            && canon.is_file()
+            && canon
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("epub"))
+        {
+            candidates.push(canon);
+        }
+    }
+    match candidates.len() {
+        0 => Ok(None),
+        1 => Ok(candidates.into_iter().next()),
+        count => Err(format!(
+            "Ambiguous EPUB export for \"{}\": metadata.epub is unset and {} .epub files exist in folder",
+            crate::library::display_title(meta),
+            count
+        )),
+    }
+}
+
+fn export_fushi_archive(
+    books_root: &Path,
+    destination: &Path,
+    include_epubs: bool,
+    language: &str,
+) -> Result<FushiExportSummary, String> {
+    let lang_filter = match language {
+        "ja" => "ja",
+        "en" => "en",
+        _ => "all",
+    };
+    if !books_root.is_dir() {
+        return Err("No books directory found to export.".to_string());
+    }
+    let books_canon = fs::canonicalize(books_root).map_err(|e| e.to_string())?;
+    let temporary =
+        destination.with_file_name(format!(".fushi-export-{}.tmp", uuid::Uuid::new_v4().simple()));
+
+    let outcome = (|| -> Result<FushiExportSummary, String> {
+        let mut writer = ZipWriter::new(BufWriter::new(
+            fs::File::create(&temporary).map_err(|e| e.to_string())?,
+        ));
+        let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        let mut seen: HashSet<String> = HashSet::new();
+
+        // Dotfile marker is skipped by Fushi's Hoshi importer and rejected by Belldandy restore_folder.
+        let marker = serde_json::to_vec_pretty(&FushiExportMarker {
+            version: 1,
+            purpose: "fushi-export".to_string(),
+            include_epubs,
+            language: lang_filter.to_string(),
+        })
+        .map_err(|e| e.to_string())?;
+        writer
+            .start_file(FUSHI_EXPORT_MARKER, deflated)
+            .map_err(|e| e.to_string())?;
+        writer.write_all(&marker).map_err(|e| e.to_string())?;
+        seen.insert(FUSHI_EXPORT_MARKER.to_ascii_lowercase());
+
+        let mut exported_books = 0usize;
+        let mut archived_books = 0usize;
+        let mut included_epubs = 0usize;
+        let mut total_sessions = 0usize;
+
+        let mut entries: Vec<_> = fs::read_dir(books_root)
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .collect();
+        entries.sort_by_key(|e| e.file_name());
+
+        for entry in entries {
+            let dir = entry.path();
+            let folder_name = entry.file_name().to_string_lossy().into_owned();
+            if folder_name.starts_with('.') || folder_name == "statistics_archive" {
+                continue;
+            }
+            let Some(dir_canon) = confined_canonical(&books_canon, &dir) else {
+                continue;
+            };
+            if !dir_canon.is_dir() {
+                continue;
+            }
+            let Some(meta) = crate::library::load_metadata_at(&dir_canon) else {
+                continue;
+            };
+            let title = crate::library::display_title(&meta);
+            let book_lang =
+                crate::report::guess_book_language(&title, meta.book_language.as_deref());
+            if lang_filter != "all" && book_lang != lang_filter {
+                continue;
+            }
+
+            let stats_path = dir_canon.join("statistics.json");
+            let raw_stats = match confined_canonical(&dir_canon, &stats_path).filter(|p| p.is_file()) {
+                Some(p) => Some(
+                    fs::read(&p)
+                        .map_err(|e| format!("Failed to read statistics for \"{title}\": {e}"))?,
+                ),
+                None => None,
+            };
+            let sessions = match raw_stats.as_deref() {
+                Some(bytes) => count_sessions_in_raw_statistics(bytes)
+                    .map_err(|e| format!("Invalid statistics for \"{title}\": {e}"))?,
+                None => 0,
+            };
+            let bookmark_path = dir_canon.join(crate::library::BOOKMARK_FILE);
+            let has_bookmark = confined_canonical(&dir_canon, &bookmark_path)
+                .is_some_and(|p| p.is_file());
+            let epub_path = if include_epubs {
+                locate_book_epub(&dir_canon, &dir_canon, &meta)?
+            } else {
+                None
+            };
+
+            if sessions == 0 && !has_bookmark && epub_path.is_none() {
+                continue;
+            }
+
+            let meta_path = dir_canon.join("metadata.json");
+            let wrote_meta = write_confined_file(
+                &mut writer,
+                &books_canon,
+                &meta_path,
+                &format!("{folder_name}/metadata.json"),
+                &mut seen,
+                deflated,
+            )
+            .map_err(|e| e.to_string())?;
+            if !wrote_meta {
+                continue;
+            }
+
+            if let Some(bytes) = raw_stats {
+                if let Some(entry_name) = normalize_zip_entry(&format!("{folder_name}/statistics.json"))
+                    && seen.insert(entry_name.to_ascii_lowercase())
+                {
+                    writer
+                        .start_file(&entry_name, deflated)
+                        .map_err(|e| e.to_string())?;
+                    writer.write_all(&bytes).map_err(|e| e.to_string())?;
+                }
+            }
+            if has_bookmark {
+                write_confined_file(
+                    &mut writer,
+                    &books_canon,
+                    &bookmark_path,
+                    &format!("{folder_name}/bookmark.json"),
+                    &mut seen,
+                    deflated,
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            let bookinfo_path = dir_canon.join(crate::library::BOOKINFO_FILE);
+            if bookinfo_path.is_file() {
+                write_confined_file(
+                    &mut writer,
+                    &books_canon,
+                    &bookinfo_path,
+                    &format!("{folder_name}/bookinfo.json"),
+                    &mut seen,
+                    deflated,
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            if let Some(epub_canon) = epub_path {
+                if let Some(file_name) = epub_canon.file_name().map(|n| n.to_string_lossy()) {
+                    let added = write_confined_file(
+                        &mut writer,
+                        &books_canon,
+                        &epub_canon,
+                        &format!("{folder_name}/{file_name}"),
+                        &mut seen,
+                        stored,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    if added {
+                        included_epubs += 1;
+                    }
+                }
+            }
+
+            exported_books += 1;
+            total_sessions += sessions;
+        }
+
+        // Include archived statistics for deleted books matching the language filter.
+        let archive_dir = books_root.join("statistics_archive");
+        if let Some(archive_canon) = confined_canonical(&books_canon, &archive_dir)
+            && archive_canon.is_dir()
+            && let Ok(read_dir) = fs::read_dir(&archive_canon)
+        {
+            let mut arch_entries: Vec<_> = read_dir.filter_map(Result::ok).collect();
+            arch_entries.sort_by_key(|e| e.file_name());
+            for entry in arch_entries {
+                let dir = entry.path();
+                let folder_name = entry.file_name().to_string_lossy().into_owned();
+                if folder_name.starts_with('.') {
+                    continue;
+                }
+                let Some(dir_canon) = confined_canonical(&archive_canon, &dir) else {
+                    continue;
+                };
+                if !dir_canon.is_dir() {
+                    continue;
+                }
+                let Some(meta) = crate::library::load_metadata_at(&dir_canon) else {
+                    continue;
+                };
+                let title = crate::library::display_title(&meta);
+                let book_lang =
+                    crate::report::guess_book_language(&title, meta.book_language.as_deref());
+                if lang_filter != "all" && book_lang != lang_filter {
+                    continue;
+                }
+                let stats_path = dir_canon.join("statistics.json");
+                let Some(stats_canon) =
+                    confined_canonical(&dir_canon, &stats_path).filter(|p| p.is_file())
+                else {
+                    continue;
+                };
+                let bytes = fs::read(&stats_canon)
+                    .map_err(|e| format!("Failed to read archived statistics for \"{title}\": {e}"))?;
+                let sessions = count_sessions_in_raw_statistics(&bytes)
+                    .map_err(|e| format!("Invalid archived statistics for \"{title}\": {e}"))?;
+                if sessions == 0 {
+                    continue;
+                }
+                let meta_path = dir_canon.join("metadata.json");
+                let wrote_meta = write_confined_file(
+                    &mut writer,
+                    &books_canon,
+                    &meta_path,
+                    &format!("statistics_archive/{folder_name}/metadata.json"),
+                    &mut seen,
+                    deflated,
+                )
+                .map_err(|e| e.to_string())?;
+                if !wrote_meta {
+                    continue;
+                }
+                if let Some(entry_name) =
+                    normalize_zip_entry(&format!("statistics_archive/{folder_name}/statistics.json"))
+                    && seen.insert(entry_name.to_ascii_lowercase())
+                {
+                    writer
+                        .start_file(&entry_name, deflated)
+                        .map_err(|e| e.to_string())?;
+                    writer.write_all(&bytes).map_err(|e| e.to_string())?;
+                }
+                archived_books += 1;
+                total_sessions += sessions;
+            }
+        }
+
+        if exported_books == 0 && archived_books == 0 {
+            return Err("No matching reading records found to export.".to_string());
+        }
+
+        writer
+            .finish()
+            .map_err(|e| e.to_string())?
+            .into_inner()
+            .map_err(|e| e.to_string())?
+            .sync_all()
+            .map_err(|e| e.to_string())?;
+        crate::library::rename_retrying(&temporary, destination).map_err(|e| e.to_string())?;
+        let archive_bytes = fs::metadata(destination).map(|m| m.len()).unwrap_or(0);
+        Ok(FushiExportSummary {
+            exported_books,
+            archived_books,
+            included_epubs,
+            total_sessions,
+            archive_bytes,
+            language: lang_filter.to_string(),
+        })
+    })();
+
+    if outcome.is_err() {
+        fs::remove_file(&temporary).ok();
+    }
+    outcome
+}
+
+#[tauri::command(async)]
+pub fn export_fushi_books_backup(
+    app: AppHandle,
+    destination: String,
+    include_epubs: bool,
+    language: Option<String>,
+) -> Result<FushiExportSummary, String> {
+    crate::sync::storage::wait_for_writes();
+    let root = crate::library::books_dir(&app);
+    export_fushi_archive(
+        &root,
+        Path::new(&destination),
+        include_epubs,
+        language.as_deref().unwrap_or("all"),
+    )
+}
+
 #[tauri::command(async)]
 pub fn backup_folder(app: AppHandle, folder: String, destination: String) -> Result<(), String> {
     let root = storage_dir(&app, &folder)?;
@@ -577,5 +1028,165 @@ mod tests {
         assert!(!en_dir.join("collapsed.json").exists());
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn fushi_export_filters_language_preserves_session_ids_and_is_rejected_by_desktop_restore() {
+        let dir = std::env::temp_dir().join(format!("belldandy-fushi-exp-{}", uuid::Uuid::new_v4()));
+        let books = dir.join("Books");
+        let ja_book = books.join("無職転生");
+        let en_book = books.join("Harry Potter");
+        let arch_ja = books.join("statistics_archive/ArchivedJA");
+        fs::create_dir_all(&ja_book).unwrap();
+        fs::create_dir_all(&en_book).unwrap();
+        fs::create_dir_all(&arch_ja).unwrap();
+
+        fs::write(
+            ja_book.join("metadata.json"),
+            r#"{"id":"JA1","title":"無職転生","folder":"無職転生","bookLanguage":"ja","epub":"mushoku.epub"}"#.as_bytes(),
+        )
+        .unwrap();
+        let raw_ja_stats = br#"{"sess-keep-id-001":{"modified":100,"value":{"startedAt":1700000000000,"readingTime":600.0,"charactersRead":3200}}}"#;
+        fs::write(ja_book.join("statistics.json"), raw_ja_stats).unwrap();
+        fs::write(
+            ja_book.join("bookmark.json"),
+            br#"{"chapterIndex":1,"progress":0.4,"characterCount":3200}"#,
+        )
+        .unwrap();
+        fs::write(
+            ja_book.join("bookinfo.json"),
+            br#"{"version":2,"characterCount":100000,"chapterInfo":{}}"#,
+        )
+        .unwrap();
+        fs::write(ja_book.join("mushoku.epub"), b"FAKE-EPUB-BYTES").unwrap();
+        fs::write(ja_book.join("cover.jpg"), b"FAKE-COVER").unwrap();
+        fs::write(ja_book.join("sasayaki_transcript.json"), b"FAKE-TRANSCRIPT").unwrap();
+
+        fs::write(
+            en_book.join("metadata.json"),
+            br#"{"id":"EN1","title":"Harry Potter","folder":"Harry Potter","bookLanguage":"en","epub":"hp.epub"}"#,
+        )
+        .unwrap();
+        fs::write(
+            en_book.join("statistics.json"),
+            br#"{"sess-en-001":{"modified":200,"value":{"startedAt":1700005000000,"readingTime":900.0,"charactersRead":5400}}}"#,
+        )
+        .unwrap();
+        fs::write(en_book.join("hp.epub"), b"FAKE-HP-EPUB").unwrap();
+
+        fs::write(
+            arch_ja.join("metadata.json"),
+            r#"{"id":"ARCH1","title":"古い小説","folder":"ArchivedJA","bookLanguage":"ja"}"#.as_bytes(),
+        )
+        .unwrap();
+        fs::write(
+            arch_ja.join("statistics.json"),
+            br#"{"sess-arch-001":{"modified":50,"value":{"startedAt":1690000000000,"readingTime":300.0,"charactersRead":1500}}}"#,
+        )
+        .unwrap();
+
+        // 1. Lightweight JA-only export (no EPUBs, no covers, no sasayaki files).
+        let ja_out = dir.join("Fushi_JA_Light.hoshi");
+        let summary = export_fushi_archive(&books, &ja_out, false, "ja").unwrap();
+        assert_eq!(summary.exported_books, 1);
+        assert_eq!(summary.archived_books, 1);
+        assert_eq!(summary.included_epubs, 0);
+        assert_eq!(summary.total_sessions, 2);
+
+        let mut zip = ZipArchive::new(fs::File::open(&ja_out).unwrap()).unwrap();
+        let names: Vec<String> = (0..zip.len())
+            .map(|i| zip.by_index(i).unwrap().name().unwrap().to_string())
+            .collect();
+        assert!(names.contains(&FUSHI_EXPORT_MARKER.to_string()));
+        assert!(names.contains(&"無職転生/metadata.json".to_string()));
+        assert!(names.contains(&"無職転生/statistics.json".to_string()));
+        assert!(names.contains(&"無職転生/bookmark.json".to_string()));
+        assert!(names.contains(&"無職転生/bookinfo.json".to_string()));
+        assert!(names.contains(&"statistics_archive/ArchivedJA/statistics.json".to_string()));
+        assert!(!names.iter().any(|n| n.contains("Harry Potter")));
+        assert!(!names.iter().any(|n| n.ends_with(".epub")));
+        assert!(!names.iter().any(|n| n.contains("cover.jpg")));
+        assert!(!names.iter().any(|n| n.contains("sasayaki_")));
+
+        // Raw statistics.json bytes (and original session IDs) are preserved byte-for-byte.
+        let mut extracted_stats = Vec::new();
+        std::io::Read::read_to_end(
+            &mut zip.by_name("無職転生/statistics.json").unwrap(),
+            &mut extracted_stats,
+        )
+        .unwrap();
+        assert_eq!(extracted_stats, raw_ja_stats);
+        drop(zip);
+
+        // 2. Desktop restore_archive MUST reject the Fushi export archive without touching Books!
+        let err = restore_archive(&ja_out, &books, "Books", Some(&dir)).unwrap_err();
+        assert!(
+            err.to_string().contains("Fushi"),
+            "unexpected restore rejection error: {err}"
+        );
+        assert!(en_book.join("hp.epub").is_file(), "Books must stay intact");
+
+        // 3. Full EN-only export with EPUB included.
+        let en_out = dir.join("Fushi_EN_Full.hoshi");
+        let en_summary = export_fushi_archive(&books, &en_out, true, "en").unwrap();
+        assert_eq!(en_summary.exported_books, 1);
+        assert_eq!(en_summary.archived_books, 0);
+        assert_eq!(en_summary.included_epubs, 1);
+        let zip_en = ZipArchive::new(fs::File::open(&en_out).unwrap()).unwrap();
+        let en_names: Vec<String> = (0..zip_en.len())
+            .map(|i| zip_en.name_for_index(i).unwrap().unwrap().to_string())
+            .collect();
+        assert!(en_names.contains(&"Harry Potter/hp.epub".to_string()));
+        assert!(!en_names.iter().any(|n| n.contains("無職転生")));
+
+        // 4. Legacy daily-array statistics format is recognized and exported verbatim;
+        //    epubRemoved=true never includes stray EPUBs.
+        let legacy_book = books.join("LegacyBook");
+        fs::create_dir_all(&legacy_book).unwrap();
+        fs::write(
+            legacy_book.join("metadata.json"),
+            br#"{"id":"LEG1","title":"Legacy Novel","folder":"LegacyBook","bookLanguage":"en","epubRemoved":true}"#,
+        )
+        .unwrap();
+        fs::write(
+            legacy_book.join("statistics.json"),
+            br#"[{"dateKey":"2026-01-02","charactersRead":2500,"readingTime":400.0}]"#,
+        )
+        .unwrap();
+        fs::write(legacy_book.join("stray.epub"), b"SHOULD-NOT-EXPORT").unwrap();
+        let leg_out = dir.join("Fushi_Legacy.hoshi");
+        let leg_summary = export_fushi_archive(&books, &leg_out, true, "en").unwrap();
+        assert_eq!(leg_summary.exported_books, 2);
+        assert_eq!(leg_summary.included_epubs, 1); // Only Harry Potter's EPUB, NOT stray.epub
+        assert_eq!(leg_summary.total_sessions, 2);
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    #[ignore = "reads real local Belldandy Books folder and tests Fushi export into temp zip"]
+    fn live_desktop_books_fushi_export_smoke() {
+        let appdata = PathBuf::from(std::env::var("APPDATA").expect("APPDATA"));
+        let books = appdata.join("moe.dorothy1210.belldandy").join("Books");
+        assert!(books.is_dir(), "missing local Belldandy Books dir");
+        let tmp_out = std::env::temp_dir().join(format!(
+            "Fushi_Belldandy_Smoke_{}.hoshi",
+            uuid::Uuid::new_v4()
+        ));
+        let summary = export_fushi_archive(&books, &tmp_out, false, "all")
+            .expect("live lightweight Fushi export failed");
+        eprintln!(
+            "LIVE FUSHI EXPORT SMOKE: books={} archived={} epubs={} sessions={} bytes={}",
+            summary.exported_books,
+            summary.archived_books,
+            summary.included_epubs,
+            summary.total_sessions,
+            summary.archive_bytes,
+        );
+        // Verify desktop restore rejects it
+        let dummy_target = std::env::temp_dir().join(format!("dummy-books-{}", uuid::Uuid::new_v4()));
+        assert!(restore_archive(&tmp_out, &dummy_target, "Books", None).is_err());
+        fs::remove_file(&tmp_out).ok();
+        fs::remove_dir_all(&dummy_target).ok();
     }
 }
